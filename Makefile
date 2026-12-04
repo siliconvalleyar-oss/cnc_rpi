@@ -50,6 +50,13 @@ else
     LDFLAGS := -lbcm2835 -lpthread
 endif
 
+# Compilación simulada en x86 (make SIM=1): sin GPIO ni bcm2835, para probar la
+# lógica del eje y la calibración en un PC.
+ifeq ($(SIM), 1)
+    CXXFLAGS += -DBCM2835_SIMULATION
+    LDFLAGS := -lpthread
+endif
+
 # ============================================================================
 # Directorios
 # ============================================================================

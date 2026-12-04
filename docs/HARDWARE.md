@@ -20,6 +20,25 @@
 | Y   | GPIO 15 |
 | Z   | GPIO 14 |
 
+### Eje de calibración (implementado)
+
+Eje único con dos sensores, tal como está cableado hoy (ver `include/stepper_axis.hpp`):
+
+| Señal | GPIO BCM | Lógica |
+|-------|----------|--------|
+| STEP | 20 | Pulso de 2 µs |
+| DIR | 21 | HIGH = hacia el sensor derecho |
+| ENABLE | 26 | LOW = motor activado |
+| Sensor derecho (IR) | 4 | HIGH = tope detectado |
+| Final de carrera izquierdo | 13 | LOW = pulsado (pull-up interno) |
+
+Calibración: `sudo ./bin/App` busca ambos topes, aproxima cada borde despacio, informa
+el recorrido útil y deja el eje en el origen (tope derecho, 40 pasos adentro).
+El resultado se guarda en `limits.json`. Opciones: `--fast-delay`, `--slow-delay`,
+`--release`, `--max-steps`, `--steps-mm`, `--no-save`.
+
+Prueba sin hardware: `make clean && make SIM=1 && ./bin/App`.
+
 ### Pantalla OLED SSD1306
 
 | Señal | Pin Físico |
