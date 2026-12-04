@@ -68,8 +68,11 @@ BIN_DIR := bin
 # Archivos fuente
 # ============================================================================
 SOURCES := $(wildcard $(SRC_DIR)/*.cpp)
-SOURCES += $(wildcard $(SRC_DIR)/oled/*.cpp)
 SOURCES += $(wildcard $(SRC_DIR)/engine/*.cpp)
+# La OLED usa bcm2835 I2C: en simulación no se compila.
+ifneq ($(SIM), 1)
+SOURCES += $(wildcard $(SRC_DIR)/oled/*.cpp)
+endif
 
 # ============================================================================
 # Archivos objeto (manteniendo jerarquía)

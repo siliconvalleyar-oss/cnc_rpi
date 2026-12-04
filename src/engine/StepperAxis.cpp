@@ -3,7 +3,7 @@
  * @brief Control y calibración de un eje CNC (bcm2835) con dos sensores.
  *
  * @details Sensor derecho en GPIO4 (IR, activo en HIGH) y final de carrera
- * izquierdo en GPIO13 (conmutador a GND con pull-up, activo en LOW). El pulso
+ * izquierdo en GPIO19 (conmutador a GND con pull-up, activo en LOW). El pulso
  * STEP es corto y fijo (2 us) y el resto del período queda en bajo, igual que
  * el demo de referencia de la Pololu, para que cada paso ocupe exactamente el
  * retardo pedido.
@@ -27,6 +27,8 @@ constexpr int STEP_PULSE_US = 2;
 constexpr int DIR_SETUP_US = 10;
 /** @brief Cada cuántos pasos se avisa del progreso de una fase larga. */
 constexpr int STATUS_EVERY_STEPS = 1024;
+/** @brief Muestras que deben coincidir para dar un nivel por firme. */
+constexpr int DEBOUNCE_SAMPLES = 5;
 
 bool g_enabled = false;
 
@@ -44,8 +46,11 @@ constexpr int SIM_RIGHT_AT = 300;
 /** @brief Recorrido simulado: tope izquierdo a SIM_LEFT_AT. */
 constexpr int SIM_LEFT_AT = -300;
 
-int g_position = 0;   ///< Posición simulada en pasos.
-int g_direction = 1;  ///< +1 hacia la derecha, -1 hacia la izquierda.
+int g_position = 0;         ///< Posición simulada en pasos.
+int g_direction = 1;        ///< +1 hacia la derecha, -1 hacia la izquierda.
+bool g_invert_dir = false;  ///< Inversión del sentido de giro pedida por CLI.
+bool g_left_active_high = false;  ///< Polaridad del sensor izquierdo.
+bool g_right_active_high = true;  ///< Polaridad del sensor derecho.
 
 }  // namespace
 
@@ -54,7 +59,7 @@ bool axis_init() {
     g_direction = 1;
     g_enabled = false;
     std::printf("[sim] Eje inicializado - STEP=%d DIR=%d EN=%d IR=%d LIMIT=%d\n",
-                PIN_STEP, PIN_DIR, PIN_EN, PIN_IR, PIN_LIMIT13);
+                PIN_STEP, PIN_DIR, PIN_EN, PIN_IR, PIN_LIMIT_LEFT);
     std::printf("[sim] Recorrido simulado: %d pasos\n",
                 SIM_RIGHT_AT - SIM_LEFT_AT);
     return true;
@@ -77,14 +82,54 @@ bool axis_sensor_left() {
     return g_position <= SIM_LEFT_AT;
 }
 
+bool axis_raw_right() {
+    return axis_sensor_right() == g_right_active_high;
+}
+
+bool axis_raw_left() {
+    return axis_sensor_left() == g_left_active_high;
+}
+
+void axis_set_right_active_high(bool active_high) {
+    g_right_active_high = active_high;
+    std::printf("[sim] Sensor derecho: activo %s\n",
+                active_high ? "HIGH" : "LOW");
+}
+
 void axis_set_direction(bool towards_right) {
-    g_direction = towards_right ? 1 : -1;
+    const bool dir = towards_right != g_invert_dir;
+    g_direction = dir ? 1 : -1;
+}
+
+void axis_set_invert_direction(bool invert) {
+    g_invert_dir = invert;
+    std::printf("[sim] Sentido de giro %s\n",
+                invert ? "invertido (DIR al revés)" : "normal");
+}
+
+void axis_set_left_active_high(bool active_high) {
+    g_left_active_high = active_high;
+    std::printf("[sim] Sensor izquierdo: activo %s\n",
+                active_high ? "HIGH" : "LOW");
 }
 
 void axis_step(int delay_us) {
     // En simulación el retardo no se espera: solo se mueve la posición.
     (void)delay_us;
     g_position += g_direction;
+}
+
+void axis_delay_ms(int ms) {
+    (void)ms;
+}
+
+void axis_scan_inputs(int ms) {
+    (void)ms;
+    std::printf("[sim] Barrido de entradas no disponible en simulación\n");
+}
+
+void axis_pin_test() {
+    std::printf("[pins] Prueba no disponible en simulación\n");
 }
 
 void axis_move(int steps, int delay_us) {
@@ -106,10 +151,55 @@ void axis_move(int steps, int delay_us) {
 
 namespace {
 
-/** @brief GPIO4 (IR): HIGH cuando el sensor detecta el tope derecho. */
-constexpr bool RIGHT_ACTIVE_HIGH = true;
-/** @brief GPIO13: conmutador a GND con pull-up, LOW cuando está pulsado. */
+/**
+ * @brief Antirrebote por mayoría de las últimas muestras.
+ * @details El sensor IR entrega flancos falsos de un solo muestreo por ruido
+ * en el cable; con 5 lecturas seguidas (una por paso) un pulso aislado no
+ * cambia el estado que ve la calibración.
+ */
+class Debouncer {
+public:
+    bool update(bool level) {
+        if (count_ < DEBOUNCE_SAMPLES) {
+            ++count_;
+            samples_ += level ? 1 : 0;
+            return samples_ * 2 > count_;   // mayoría de lo leído hasta ahora
+        }
+        samples_ += level ? 1 : 0;
+        samples_ -= buffer_[next_] ? 1 : 0;
+        buffer_[next_] = level;
+        next_ = (next_ + 1) % DEBOUNCE_SAMPLES;
+        return samples_ * 2 > DEBOUNCE_SAMPLES;
+    }
+
+private:
+    bool buffer_[DEBOUNCE_SAMPLES] = {false, false, false, false, false};
+    int next_ = 0;
+    int count_ = 0;
+    int samples_ = 0;
+};
+
+Debouncer g_right_filter;
+Debouncer g_left_filter;
+
+/** @brief GPIO4 (IR): el módulo entrega LOW cuando detecta el tope derecho. */
+constexpr bool RIGHT_ACTIVE_HIGH = false;
+/**
+ * @brief Nivel de DIR que acerca el eje al sensor derecho en este banco.
+ * @details El cableado de la bobina deja DIR en alto girando hacia la
+ * izquierda, así que para ir hacia GPIO4 hay que ponerlo en bajo.
+ */
+constexpr bool DIR_RIGHT_LEVEL_HIGH = false;
+
+/** @brief GPIO19: conmutador a GND con pull-up, LOW cuando está pulsado. */
 constexpr bool LEFT_ACTIVE_HIGH = false;
+
+/** @brief Polaridad efectiva del izquierdo; se puede cambiar desde el CLI. */
+bool g_left_active_high = LEFT_ACTIVE_HIGH;
+/** @brief true para invertir el nivel de DIR (eje que gira al revés). */
+bool g_invert_dir = false;
+/** @brief Polaridad efectiva del derecho; se puede cambiar desde el CLI. */
+bool g_right_active_high = RIGHT_ACTIVE_HIGH;
 
 }  // namespace
 
@@ -129,16 +219,18 @@ bool axis_init() {
     bcm2835_gpio_fsel(PIN_DIR, BCM2835_GPIO_FSEL_OUTP);
     bcm2835_gpio_write(PIN_DIR, LOW);
 
-    // GPIO4 lo maneja el módulo IR: solo se configura como entrada.
+    // GPIO4 lo maneja el módulo IR; con pull-down el pin no queda flotando si
+    // el sensor está desconectado o su salida es de colector abierto.
     bcm2835_gpio_fsel(PIN_IR, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_set_pud(PIN_IR, BCM2835_GPIO_PUD_DOWN);
 
-    // GPIO13: conmutador a GND, se necesita pull-up.
-    bcm2835_gpio_fsel(PIN_LIMIT13, BCM2835_GPIO_FSEL_INPT);
-    bcm2835_gpio_set_pud(PIN_LIMIT13, BCM2835_GPIO_PUD_UP);
+    // GPIO19: conmutador a GND, se necesita pull-up.
+    bcm2835_gpio_fsel(PIN_LIMIT_LEFT, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_set_pud(PIN_LIMIT_LEFT, BCM2835_GPIO_PUD_UP);
 
     g_enabled = false;
     std::printf("[bcm2835] Eje inicializado - STEP=%d DIR=%d EN=%d IR=%d LIMIT=%d\n",
-                PIN_STEP, PIN_DIR, PIN_EN, PIN_IR, PIN_LIMIT13);
+                PIN_STEP, PIN_DIR, PIN_EN, PIN_IR, PIN_LIMIT_LEFT);
     return true;
 }
 
@@ -153,19 +245,47 @@ void axis_enable(bool enabled) {
 }
 
 bool axis_sensor_right() {
-    const bool level = bcm2835_gpio_lev(PIN_IR) == HIGH;
-    return RIGHT_ACTIVE_HIGH ? level : !level;
+    const bool level = g_right_filter.update(axis_raw_right());
+    return level == g_right_active_high;
+}
+
+bool axis_raw_right() {
+    return bcm2835_gpio_lev(PIN_IR) == HIGH;
+}
+
+bool axis_raw_left() {
+    return bcm2835_gpio_lev(PIN_LIMIT_LEFT) == HIGH;
+}
+
+void axis_set_right_active_high(bool active_high) {
+    g_right_active_high = active_high;
+    std::printf("[bcm2835] Sensor derecho: activo %s\n",
+                active_high ? "HIGH" : "LOW");
 }
 
 bool axis_sensor_left() {
-    const bool level = bcm2835_gpio_lev(PIN_LIMIT13) == HIGH;
-    return LEFT_ACTIVE_HIGH ? level : !level;
+    const bool level = g_left_filter.update(axis_raw_left());
+    return level == g_left_active_high;
 }
 
 void axis_set_direction(bool towards_right) {
-    // Si el eje gira al revés, invertir esta línea (o el cableado de la bobina).
-    bcm2835_gpio_write(PIN_DIR, towards_right ? HIGH : LOW);
+    // El nivel real de DIR se invierte si el eje gira al revés.
+    const bool right = towards_right != g_invert_dir;
+    const bool level_high = (right == DIR_RIGHT_LEVEL_HIGH);
+    bcm2835_gpio_write(PIN_DIR, level_high ? HIGH : LOW);
     delayMicroseconds(DIR_SETUP_US);
+}
+
+void axis_set_invert_direction(bool invert) {
+    g_invert_dir = invert;
+    std::printf("[bcm2835] Sentido de giro %s\n",
+                invert ? "invertido (DIR al revés)" : "normal");
+}
+
+void axis_set_left_active_high(bool active_high) {
+    g_left_active_high = active_high;
+    std::printf("[bcm2835] Sensor izquierdo: activo %s\n",
+                active_high ? "HIGH" : "LOW");
 }
 
 void axis_step(int delay_us) {
@@ -185,6 +305,76 @@ void axis_move(int steps, int delay_us) {
     for (int i = 0; i < std::abs(steps); ++i) {
         axis_step(delay_us);
     }
+}
+
+void axis_delay_ms(int ms) {
+    bcm2835_delay(ms);
+}
+
+void axis_pin_test() {
+    const int pins[2] = {PIN_IR, PIN_LIMIT_LEFT};
+    for (int i = 0; i < 2; ++i) {
+        const int pin = pins[i];
+        bcm2835_gpio_fsel(pin, BCM2835_GPIO_FSEL_INPT);
+        bcm2835_gpio_set_pud(pin, BCM2835_GPIO_PUD_UP);
+        bcm2835_delay(2);
+        const bool up = bcm2835_gpio_lev(pin) == HIGH;
+        bcm2835_gpio_set_pud(pin, BCM2835_GPIO_PUD_DOWN);
+        bcm2835_delay(2);
+        const bool down = bcm2835_gpio_lev(pin) == HIGH;
+        std::printf("[pins] GPIO%-2d pull-up=%s pull-down=%s -> %s\n", pin,
+                    up ? "HIGH" : "LOW", down ? "HIGH" : "LOW",
+                    (up && !down) ? "flotando (sin sensor)"
+                                  : "manejado externo");
+    }
+    // Se restauran las configuraciones de axis_init().
+    bcm2835_gpio_set_pud(PIN_IR, BCM2835_GPIO_PUD_DOWN);
+    bcm2835_gpio_set_pud(PIN_LIMIT_LEFT, BCM2835_GPIO_PUD_UP);
+}
+
+void axis_scan_inputs(int ms) {
+    // Pines que no se tocan: STEP/DIR/EN (salidas del driver) y el I2C de la
+    // OLED. El resto (incluidos 14/15) se leen como entrada.
+    auto skipped = [](int pin) {
+        return pin == PIN_STEP || pin == PIN_DIR || pin == PIN_EN ||
+               pin == 2 || pin == 3;
+    };
+
+    bool prev[28] = {};
+    for (int pin = 0; pin <= 27; ++pin) {
+        if (skipped(pin)) {
+            continue;
+        }
+        bcm2835_gpio_fsel(pin, BCM2835_GPIO_FSEL_INPT);
+        bcm2835_gpio_set_pud(pin, BCM2835_GPIO_PUD_UP);
+        prev[pin] = bcm2835_gpio_lev(pin) == HIGH;
+    }
+
+    std::printf("[scan] pines en LOW con pull-up:");
+    for (int pin = 0; pin <= 27; ++pin) {
+        if (!skipped(pin) && !prev[pin]) {
+            std::printf(" %d", pin);
+        }
+    }
+    std::printf("\n");
+    std::printf("[scan] %d ms con pull-up; mueve cada sensor para ver su pin\n",
+                ms);
+    for (int t = 0; t < ms; ++t) {
+        bcm2835_delay(1);
+        for (int pin = 0; pin <= 27; ++pin) {
+            if (skipped(pin)) {
+                continue;
+            }
+            const bool level = bcm2835_gpio_lev(pin) == HIGH;
+            if (level != prev[pin]) {
+                std::printf("[scan] %6d ms  GPIO%-2d -> %s\n", t, pin,
+                            level ? "HIGH" : "LOW");
+                std::fflush(stdout);
+                prev[pin] = level;
+            }
+        }
+    }
+    std::printf("[scan] fin\n");
 }
 
 #endif  // BCM2835_SIMULATION
@@ -260,9 +450,15 @@ AxisCalibration axis_calibrate(const AxisConfig& config,
     // (sensor pegado, cable, eje trabado): se corta la calibración.
     const int max_release_steps = release_steps * 20;
 
+    axis_set_invert_direction(config.invert_dir);
+    axis_set_left_active_high(config.left_active_high);
+    axis_set_right_active_high(config.right_active_high);
+
     std::printf("=== Calibración del eje ===\n");
-    std::printf("Sensores: derecho GPIO%d (HIGH), izquierdo GPIO%d (LOW)\n",
-                PIN_IR, PIN_LIMIT13);
+    std::printf("Sensores: derecho GPIO%d (activo %s), izquierdo GPIO%d "
+                "(activo %s)\n",
+                PIN_IR, config.right_active_high ? "HIGH" : "LOW",
+                PIN_LIMIT_LEFT, config.left_active_high ? "HIGH" : "LOW");
 
     if (!g_enabled) {
         axis_enable(true);
@@ -296,7 +492,7 @@ AxisCalibration axis_calibrate(const AxisConfig& config,
         std::printf("Error: no se volvió a encontrar el tope derecho.\n");
         return result;
     }
-    std::printf("      Origen derecho calibrado.\n");
+    std::printf("      Límite derecho encontrado en el paso 0 (referencia).\n");
 
     // 3. Se sale del tope derecho para poder viajar al extremo opuesto.
     std::printf("[3/7] Liberando el sensor derecho...\n");
@@ -316,7 +512,7 @@ AxisCalibration axis_calibrate(const AxisConfig& config,
         return result;
     }
     position -= steps;
-    std::printf("      Tope izquierdo a %d pasos del origen.\n", -position);
+    std::printf("      Límite izquierdo encontrado en el paso %d.\n", position);
 
     // 5. Retracción y aproximación lenta al borde izquierdo.
     std::printf("[5/7] Aproximando el borde izquierdo (lento)...\n");
@@ -333,6 +529,7 @@ AxisCalibration axis_calibrate(const AxisConfig& config,
     }
     position -= steps;
     result.travel_steps = -position;
+    std::printf("      Límite izquierdo confirmado en el paso %d.\n", position);
 
     // 6. Vuelta al origen derecho.
     std::printf("[6/7] Volviendo al origen (tope derecho)...\n");
@@ -357,10 +554,15 @@ AxisCalibration axis_calibrate(const AxisConfig& config,
     axis_move(-release_steps, config.slow_delay_us);
     position -= release_steps;
 
+    result.origin_steps = position;
     result.ok = true;
 
     std::printf("=== Calibración completada ===\n");
-    std::printf("Tope derecho: %d pasos desde el arranque.\n",
+    std::printf("Tope derecho (GPIO%d): paso 0\n", PIN_IR);
+    std::printf("Tope izquierdo (GPIO%d): paso %d\n", PIN_LIMIT_LEFT,
+                -result.travel_steps);
+    std::printf("Recorrido entre topes: %d pasos.\n", result.travel_steps);
+    std::printf("Búsqueda: tope derecho a %d pasos del arranque.\n",
                 result.right_steps);
     if (config.steps_per_mm > 0.0) {
         const double travel_mm = result.travel_steps / config.steps_per_mm;

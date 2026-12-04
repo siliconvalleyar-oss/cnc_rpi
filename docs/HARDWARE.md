@@ -27,15 +27,42 @@ Eje único con dos sensores, tal como está cableado hoy (ver `include/stepper_a
 | Señal | GPIO BCM | Lógica |
 |-------|----------|--------|
 | STEP | 20 | Pulso de 2 µs |
-| DIR | 21 | HIGH = hacia el sensor derecho |
-| ENABLE | 26 | LOW = motor activado |
-| Sensor derecho (IR) | 4 | HIGH = tope detectado |
-| Final de carrera izquierdo | 13 | LOW = pulsado (pull-up interno) |
+| DIR | 21 | LOW = hacia el sensor derecho (el cableado de la bobina invierte el sentido) |
+| ENABLE | 26 | LOW = motor activado; se desactiva siempre al salir |
+| Sensor derecho (IR) | 4 | LOW = tope detectado (pull-down interno) |
+| Final de carrera izquierdo | 19 | LOW = pulsado (pull-up interno) |
 
 Calibración: `sudo ./bin/App` busca ambos topes, aproxima cada borde despacio, informa
-el recorrido útil y deja el eje en el origen (tope derecho, 40 pasos adentro).
-El resultado se guarda en `limits.json`. Opciones: `--fast-delay`, `--slow-delay`,
-`--release`, `--max-steps`, `--steps-mm`, `--no-save`.
+en consola y en la OLED en qué paso quedó cada límite, y deja el eje en el origen
+(tope derecho, 40 pasos adentro). El resultado se guarda en `limits.json`.
+
+Opciones: `--fast-delay`, `--slow-delay`, `--release`, `--max-steps`, `--steps-mm`,
+`--gcode ARCHIVO`, `--invert-dir`, `--left-active-high`, `--right-active-low`,
+`--no-save`.
+
+Diagnóstico de cableado (sin mover el eje salvo `--jog`):
+
+| Opción | Para qué sirve |
+|--------|----------------|
+| `--probe` | Estado lógico y nivel crudo de GPIO4 y GPIO19 |
+| `--watch MS` | Muestrea los dos sensores y reporta cada flanco |
+| `--pin-test` | Dice si cada pin sigue al pull interno (flotando) o está manejado |
+| `--scan-inputs MS` | Barre todos los GPIO para encontrar el pin de un sensor |
+| `--jog N` | Mueve N pasos (negativo = izquierda) y muestra los sensores |
+
+### G-code y límites suaves
+
+Al arrancar se lee `limits.json` y el recorrido calibrado limita los movimientos:
+X = 0 en el tope derecho y X crece hacia la izquierda hasta `recorrido / steps_per_mm`.
+
+```bash
+sudo ./bin/App --steps-mm 80 --gcode pieza.nc   # archivo
+sudo ./bin/App --steps-mm 80 --gcode -          # stdin
+```
+
+Comandos soportados: `G28` (calibra los dos topes, deja el eje en el origen y
+guarda `limits.json`), `G0/G1 X<mm> [F<mm/min>]` (recorta el destino a los
+límites suaves), `G90`, `G91`, `G21`, `M114`, `M18/M84`.
 
 Prueba sin hardware: `make clean && make SIM=1 && ./bin/App`.
 

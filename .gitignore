@@ -23,3 +23,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Límites generados por la calibración (estado de la máquina)
+limits.json
