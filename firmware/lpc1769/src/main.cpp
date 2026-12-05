@@ -30,7 +30,7 @@ void status_callback(const char* phase, int steps) {
     std::printf("      [%s] %d pasos\n", phase, steps);
 }
 
-/** @brief Muestra los dos sensores con su nivel crudo. */
+/** @brief Muestra los dos sensores y los caracteres perdidos por la UART. */
 void print_sensors() {
     std::printf("      P0.7 derecho  : %s (nivel %s)\n",
                 cnc::axis_sensor_right() ? "ACTIVO" : "libre",
@@ -38,6 +38,8 @@ void print_sensors() {
     std::printf("      P0.8 izquierdo: %s (nivel %s)\n",
                 cnc::axis_sensor_left() ? "ACTIVO" : "libre",
                 cnc::axis_raw_left() ? "HIGH" : "LOW");
+    std::printf("      UART: %lu caracteres descartados\n",
+                static_cast<unsigned long>(board::console_dropped_count()));
 }
 
 void print_help() {

@@ -81,7 +81,8 @@ El script:
 2. Programa con `lpc21isp`; pide confirmación cuando la placa ya está en modo
    ISP (omitir con `--yes`).
 3. Espera el banner `CNC Controller v...` y ejecuta `PROBE`, exigiendo las
-   líneas de **P0.7** y **P0.8** con su nivel crudo.
+   líneas de **P0.7** y **P0.8** con su nivel crudo, y avisa si el contador
+   de caracteres descartados por la UART no es 0.
 4. Con `--home` ejecuta `G28` (mueve el eje), comprueba origen y recorrido y
    valida que `M114` coincida con el paso de origen.
 5. Con `--persist` pide pulsar RESET y exige que el mensaje `Flash: recorrido
@@ -103,7 +104,9 @@ Al arrancar se leen los límites de la flash y se muestra un prompt `>`.
 La recepción usa la interrupción de UART0 (IRQ 5) y un buffer circular de
 256 bytes, así que se pueden escribir comandos mientras el eje se mueve o
 durante `G28`; las líneas se ejecutan al terminar el comando actual. Si se
-superan los 256 bytes, se descartan los caracteres nuevos. El guardado en
+superan los 256 bytes, se descartan los caracteres nuevos y se cuentan: `PROBE`
+muestra el total (`UART: N caracteres descartados`), que se puede comparar
+antes y después de un movimiento largo. El guardado en
 flash desactiva las interrupciones durante el borrado/escritura del sector,
 por lo que lo tecleado en ese breve intervalo puede perderse.
 

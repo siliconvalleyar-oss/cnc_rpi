@@ -52,6 +52,13 @@ void console_write(const char* text, size_t len);
 /** @brief true si hay un carácter recibido por UART0. */
 bool console_read_char(char* out);
 
+/**
+ * @brief Caracteres recibidos y descartados por estar lleno el buffer.
+ * @details Se incrementa en la interrupción de UART0; el bucle principal solo
+ * lo lee (lectura de 32 bits alineada, atómica en el Cortex-M3).
+ */
+uint32_t console_dropped_count();
+
 }  // namespace board
 
 #endif  // BOARD_HPP

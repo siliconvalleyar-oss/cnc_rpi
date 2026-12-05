@@ -60,6 +60,7 @@ RE_G28_ANY = re.compile(
 )
 RE_FLASH = re.compile(r"Flash: recorrido (\d+) pasos, origen (-?\d+) pasos")
 RE_M114 = re.compile(r"X = (-?[\d.]+) mm \(paso (-?\d+), recorrido \d+ pasos\)")
+RE_UART_DROPPED = re.compile(r"UART: (\d+) caracteres descartados")
 RE_PROMPT = re.compile(r">\s*$", re.MULTILINE)
 
 OK = "  [ OK ]"
@@ -230,6 +231,15 @@ def test_probe(console: Console) -> None:
             say(f"{WARN} {name} ya está activo en reposo: revise el tope o "
                 "el cableado antes de mover el eje.")
 
+    dropped = console.wait_for(RE_UART_DROPPED, 5.0, "el contador UART")
+    if not dropped:
+        say(f"{WARN} el firmware no informa de caracteres descartados.")
+    elif int(dropped.group(1)) > 0:
+        say(f"{WARN} se descartaron {dropped.group(1)} caracteres: el buffer "
+            "de 256 B se llenó (revise el flujo de comandos).")
+    else:
+        say(f"{OK} UART: 0 caracteres descartados")
+
 
 def test_home(console: Console, timeout: float) -> tuple[int, int]:
     say("\n== G28: calibración de los dos topes ==")
@@ -308,6 +318,7 @@ def selftest() -> int:
         (RE_G28_ANY, "G28: calibración incompleta; el eje no quedó "
                      "referenciado.\n", 4),
         (RE_FLASH, "Flash: recorrido 604 pasos, origen -45 pasos\n", 2),
+        (RE_UART_DROPPED, "      UART: 3 caracteres descartados\n", 1),
         (RE_M114, "X = 0.000 mm (paso -45, recorrido 604 pasos)\n", 2),
     ]
     failures = 0

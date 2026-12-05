@@ -30,12 +30,17 @@ constexpr uint16_t kRxMask = kRxSize - 1;
 volatile uint8_t g_rx_buffer[kRxSize];
 volatile uint16_t g_rx_head = 0;
 volatile uint16_t g_rx_tail = 0;
+// Caracteres que se descartaron por estar el buffer lleno. Se cuenta dentro
+// de la interrupción y se lee desde el bucle principal.
+volatile uint32_t g_rx_dropped = 0;
 
 void rx_push(uint8_t byte) {
     const uint16_t next = static_cast<uint16_t>((g_rx_head + 1u) & kRxMask);
     if (next != g_rx_tail) {
         g_rx_buffer[g_rx_head] = byte;
         g_rx_head = next;
+    } else {
+        ++g_rx_dropped;
     }
 }
 
@@ -175,6 +180,12 @@ bool console_read_char(char* out) {
     *out = static_cast<char>(g_rx_buffer[g_rx_tail]);
     g_rx_tail = static_cast<uint16_t>((g_rx_tail + 1u) & kRxMask);
     return true;
+}
+
+uint32_t console_dropped_count() {
+    // Lectura de 32 bits alineada: atómica en el Cortex-M3, no hace falta
+    // desactivar la interrupción que la incrementa.
+    return g_rx_dropped;
 }
 
 }  // namespace board
