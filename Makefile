@@ -16,17 +16,19 @@ VERSION := $(shell cat VERSION)
 UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_M), aarch64)
     ARCH := arm64
-    ARCH_FLAGS := -march=armv8-a
 else ifeq ($(UNAME_M), armv7l)
     ARCH := arm32
-    ARCH_FLAGS := -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard
 else ifeq ($(UNAME_M), armv6l)
     ARCH := arm32
-    ARCH_FLAGS := -march=armv6zk -mfpu=vfp -mfloat-abi=hard
 else
     ARCH := unknown
-    ARCH_FLAGS :=
 endif
+
+# El compilador nativo ya conoce su CPU. Forzar -march/-mfloat-abi aquí rompe
+# toolchains que no coinciden con la CPU detectada (por ejemplo, un g++
+# soft-float o un arm-none-eabi en el PATH). Si hace falta optimizar para otra
+# CPU, se pasa explícitamente: make ARCH_FLAGS="-march=native".
+ARCH_FLAGS ?=
 
 # ============================================================================
 # Compilador y flags

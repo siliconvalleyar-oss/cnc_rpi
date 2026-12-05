@@ -10,6 +10,7 @@ CROSS    ?= arm-none-eabi-
 CXX      := $(CROSS)g++
 OBJCOPY  := $(CROSS)objcopy
 SIZE     := $(CROSS)size
+PYTHON   ?= python3
 
 BUILD    := build
 TARGET   := $(BUILD)/cnc_lpc1769
@@ -45,6 +46,7 @@ $(TARGET).elf: $(OBJS) $(LDSCRIPT) | $(BUILD)
 
 $(TARGET).bin: $(TARGET).elf
 	$(OBJCOPY) -O binary $< $@
+	$(PYTHON) scripts/patch_checksum.py $@
 
 size: $(TARGET).elf
 	$(SIZE) $<

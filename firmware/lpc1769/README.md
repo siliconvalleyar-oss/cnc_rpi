@@ -40,6 +40,11 @@ Genera:
 El linker script `lpc1769.ld` reserva el **sector 29** de la flash
 (`0x78000-0x7FFFF`) para la calibración; la imagen termina en `0x77FFF`.
 
+El `.bin` recibe automáticamente el **checksum de arranque** del LPC176x en
+`0x1C` (complemento a 2 de las palabras 0-6, para que la suma de las primeras
+8 sea 0). Sin ese valor el bootloader entra en modo ISP y no ejecuta el
+firmware. El `.elf` no se parchea: usar el `.bin` para flashear.
+
 ## Flasheo
 
 El LPC1769 se programa por ISP (P2.10 a GND al resetear) con `lpc21isp`, o con
@@ -49,7 +54,9 @@ el grabador que use la placa:
 lpc21isp build/cnc_lpc1769.bin /dev/ttyUSB0 115200 12000
 ```
 
-La velocidad y el puerto dependen del adaptador USB-serie.
+La velocidad y el puerto dependen del adaptador USB-serie. Si se usa el `.elf`
+con un grabador que no recalcule el checksum, el LPC1769 puede quedarse en
+modo ISP: flashear el `.bin`.
 
 ## Consola
 
@@ -96,8 +103,8 @@ arrancar. `G28` siempre guarda; en este firmware no existe `--no-save`.
 
 - `make -C firmware/lpc1769` compila y enlaza sin warnings (GCC ARM 13.2.1);
   texto ~36.9 KB.
-- La tabla de vectores queda en `0x00000000` con SP `0x10008000` y Reset en
-  `0x00000CBD`.
+- La tabla de vectores queda en `0x00000000` con SP `0x10008000`, Reset en
+  `0x00000CBD` y checksum válido en `0x1C` (suma de las 8 primeras palabras = 0).
 - La calibración y el intérprete se probaron en el host con una HAL simulada:
   recorrido 604 pasos, origen −45 con el antirrebote, `G0/G1`, `G90/G91` y
   `M114` correctos.
