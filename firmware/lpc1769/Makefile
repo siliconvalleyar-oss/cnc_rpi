@@ -31,7 +31,7 @@ SRCS := $(wildcard src/*.cpp)
 OBJS := $(patsubst src/%.cpp,$(BUILD)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean size
+.PHONY: all clean size flash-test check-env
 
 all: $(TARGET).elf $(TARGET).bin size
 
@@ -50,6 +50,14 @@ $(TARGET).bin: $(TARGET).elf
 
 size: $(TARGET).elf
 	$(SIZE) $<
+
+# Flashea y prueba la placa (ver scripts/flash_and_test.py).
+flash-test: all
+	$(PYTHON) scripts/flash_and_test.py --home --persist
+
+# Comprueba herramientas, binario y puerto sin tocar la placa.
+check-env: all
+	$(PYTHON) scripts/flash_and_test.py --check
 
 clean:
 	rm -rf $(BUILD)

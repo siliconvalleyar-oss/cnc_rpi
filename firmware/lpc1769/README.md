@@ -58,6 +58,44 @@ La velocidad y el puerto dependen del adaptador USB-serie. Si se usa el `.elf`
 con un grabador que no recalcule el checksum, el LPC1769 puede quedarse en
 modo ISP: flashear el `.bin`.
 
+## Flasheo y prueba automática
+
+`scripts/flash_and_test.py` hace el flasheo y la prueba completa por la
+consola, sin intervención más allá del jumper de ISP y el RESET final.
+Requiere `lpc21isp` y `pyserial`:
+
+```bash
+sudo apt install lpc21isp
+pip install pyserial
+
+make -C firmware/lpc1769 flash-test        # equivale a --build --home --persist
+# o, paso a paso:
+cd firmware/lpc1769
+./scripts/flash_and_test.py --build --home --persist
+```
+
+El script:
+
+1. Compila (con `--build`), localiza el `.bin`, comprueba el checksum de
+   arranque y autodetecta `/dev/ttyUSB*` o `/dev/ttyACM*` (o `--port`).
+2. Programa con `lpc21isp`; pide confirmación cuando la placa ya está en modo
+   ISP (omitir con `--yes`).
+3. Espera el banner `CNC Controller v...` y ejecuta `PROBE`, exigiendo las
+   líneas de **P0.7** y **P0.8** con su nivel crudo.
+4. Con `--home` ejecuta `G28` (mueve el eje), comprueba origen y recorrido y
+   valida que `M114` coincida con el paso de origen.
+5. Con `--persist` pide pulsar RESET y exige que el mensaje `Flash: recorrido
+   ... origen ...` coincida con lo calibrado.
+
+Códigos de salida: `0` correcto, `1` fallo de prueba, `2` entorno incompleto
+(falta herramienta, puerto o binario). Opciones útiles: `--no-flash` para
+probar un firmware ya grabado, `--timeout` para calibrar el tiempo de `G28`,
+`--check` para revisar herramientas/puerto sin tocar la placa y `--selftest`
+para validar los parsers con salidas de ejemplo.
+
+> `G28` y `--home` mueven el eje hasta los topes: el script avisa antes de
+> empezar, pero hay que dejar el recorrido libre antes de lanzarlo.
+
 ## Consola
 
 Al arrancar se leen los límites de la flash y se muestra un prompt `>`.
@@ -116,6 +154,10 @@ arrancar. `G28` siempre guarda; en este firmware no existe `--no-save`.
 - La calibración y el intérprete se probaron en el host con una HAL simulada:
   recorrido 604 pasos, origen −45 con el antirrebote, `G0/G1`, `G90/G91` y
   `M114` correctos.
+- `scripts/flash_and_test.py` se validó contra un firmware simulado en un
+  pseudo-terminal (`--no-flash`): banner, `PROBE`, `G28`, `M114` y
+  persistencia, más los códigos de salida 0/1/2 y el caso de `G28`
+  incompleto. La ruta de `lpc21isp` solo se ejecuta con placa conectada.
 
 **No se probó en hardware real** en este entorno: no hay LPC1769 conectado.
 Antes de usarlo, verificar con `PROBE` la polaridad de los sensores, el sentido
