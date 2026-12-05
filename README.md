@@ -48,6 +48,25 @@ make SIM=1    # PC, sin hardware: lógica del eje y calibración simuladas
 
 El binario se genera en `bin/App`.
 
+### Compilación cruzada
+
+El Makefile no fuerza `-march`/`-mfloat-abi`: usa el compilador nativo por
+defecto. Para compilar desde un PC para la Raspberry Pi, hay que pasar el
+cross-compiler y los flags del destino con `CXX` y `ARCH_FLAGS`:
+
+```bash
+# Raspberry Pi de 32 bits (armhf)
+make CXX=arm-linux-gnueabihf-g++ \
+     ARCH_FLAGS="-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard"
+
+# Raspberry Pi de 64 bits (aarch64)
+make CXX=aarch64-linux-gnu-g++ ARCH_FLAGS="-march=armv8-a"
+```
+
+El enlazado necesita `libbcm2835` para la arquitectura destino en el sysroot
+del cross-compiler. `ARCH_FLAGS` también admite `-march=native` en una
+compilación nativa; si se omite, el compilador elige su CPU por defecto.
+
 ### Firmware LPC1769
 
 El mismo eje calibrado también puede ejecutarse en un LPC1769 (Cortex-M3), con
@@ -219,11 +238,15 @@ git push -u origin main
 La versión se define en `VERSION` y se pasa como macro en compilación; se
 muestra al iniciar y con `--version`.
 
-El Makefile detecta la arquitectura automáticamente:
+El Makefile informa de la arquitectura detectada:
 
 - **ARM32**: Raspberry Pi 2 y 3 con sistema de 32 bits
 - **ARM64**: Raspberry Pi 3, 4 y 5 con sistema de 64 bits
 - **SIM**: cualquier PC, con `make SIM=1`
+
+La detección es solo informativa: no se imponen flags de CPU, para no romper
+toolchains que no coinciden con `uname -m`. En compilación nativa el compilador
+elige su arquitectura; en cruzada se pasan `CXX` y `ARCH_FLAGS` explícitos.
 
 ## Licencia
 

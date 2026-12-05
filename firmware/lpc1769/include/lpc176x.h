@@ -71,11 +71,22 @@
 #define LPC_U0_DLL LPC_REG32(LPC_UART0_BASE + 0x00)
 #define LPC_U0_DLM LPC_REG32(LPC_UART0_BASE + 0x04)
 #define LPC_U0_FCR LPC_REG32(LPC_UART0_BASE + 0x08)
+#define LPC_U0_IIR LPC_REG32(LPC_UART0_BASE + 0x08)
 #define LPC_U0_LCR LPC_REG32(LPC_UART0_BASE + 0x0C)
+#define LPC_U0_IER LPC_REG32(LPC_UART0_BASE + 0x04)
 #define LPC_U0_LSR LPC_REG32(LPC_UART0_BASE + 0x14)
 
 #define LPC_U0_LSR_RDR (1u << 0)
 #define LPC_U0_LSR_THRE (1u << 5)
+#define LPC_U0_IER_RBR (1u << 0)
+#define LPC_U0_IER_RLS (1u << 2)
+#define LPC_U0_IIR_PENDING (1u << 0)
+
+// ============================================================================
+// NVIC (Cortex-M3): UART0 es la IRQ 5 del LPC176x (offset 0x54 de la tabla).
+// ============================================================================
+#define LPC_NVIC_ISER0 LPC_REG32(0xE000E100u)
+#define LPC_UART0_IRQN 5u
 
 // ============================================================================
 // Timer0 (UM10360, capítulo 21)

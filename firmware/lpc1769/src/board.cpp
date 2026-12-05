@@ -22,6 +22,23 @@ namespace {
 constexpr uint32_t kCclkHz = 96000000u;
 constexpr uint32_t kPclkHz = kCclkHz / 4u;
 
+// Buffer de recepción llenado por la interrupción de UART0. Permite seguir
+// escribiendo comandos mientras el intérprete está bloqueado en un movimiento
+// largo o en G28.
+constexpr uint16_t kRxSize = 256;
+constexpr uint16_t kRxMask = kRxSize - 1;
+volatile uint8_t g_rx_buffer[kRxSize];
+volatile uint16_t g_rx_head = 0;
+volatile uint16_t g_rx_tail = 0;
+
+void rx_push(uint8_t byte) {
+    const uint16_t next = static_cast<uint16_t>((g_rx_head + 1u) & kRxMask);
+    if (next != g_rx_tail) {
+        g_rx_buffer[g_rx_head] = byte;
+        g_rx_head = next;
+    }
+}
+
 /** @brief Secuencia obligatoria de alimentación del PLL. */
 void pll0_feed() {
     LPC_PLL0FEED = LPC_PLL_FEED1;
@@ -108,6 +125,11 @@ void init() {
     LPC_U0_DLM = 0;
     LPC_U0_LCR = 0x03;
     LPC_U0_FCR = 0x07;
+
+    // Recepción por interrupción: el FIFO de 16 B se vacía solo aunque el
+    // bucle principal esté esperando entre pasos.
+    LPC_U0_IER = LPC_U0_IER_RBR | LPC_U0_IER_RLS;
+    LPC_NVIC_ISER0 = (1u << LPC_UART0_IRQN);
 }
 
 void write(Pin pin, bool high) {
@@ -147,14 +169,37 @@ void console_write(const char* text, size_t len) {
 }
 
 bool console_read_char(char* out) {
-    if ((LPC_U0_LSR & LPC_U0_LSR_RDR) == 0) {
+    if (g_rx_tail == g_rx_head) {
         return false;
     }
-    *out = static_cast<char>(LPC_U0_RBR & 0xFFu);
+    *out = static_cast<char>(g_rx_buffer[g_rx_tail]);
+    g_rx_tail = static_cast<uint16_t>((g_rx_tail + 1u) & kRxMask);
     return true;
 }
 
 }  // namespace board
+
+extern "C" void UART0_IRQHandler(void) {
+    for (;;) {
+        const uint32_t iir = LPC_U0_IIR;
+        if (iir & LPC_U0_IIR_PENDING) {
+            break;
+        }
+        const uint32_t cause = (iir >> 1) & 0x7u;
+        if (cause == 0x2u || cause == 0x6u) {  // dato disponible o timeout
+            while (LPC_U0_LSR & LPC_U0_LSR_RDR) {
+                rx_push(static_cast<uint8_t>(LPC_U0_RBR & 0xFFu));
+            }
+        } else if (cause == 0x3u) {  // error de línea: leer LSR lo limpia
+            (void)LPC_U0_LSR;
+            while (LPC_U0_LSR & LPC_U0_LSR_RDR) {
+                (void)LPC_U0_RBR;
+            }
+        } else {
+            break;
+        }
+    }
+}
 
 // ============================================================================
 // Retarget de newlib

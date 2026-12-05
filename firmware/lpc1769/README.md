@@ -62,6 +62,13 @@ modo ISP: flashear el `.bin`.
 
 Al arrancar se leen los límites de la flash y se muestra un prompt `>`.
 
+La recepción usa la interrupción de UART0 (IRQ 5) y un buffer circular de
+256 bytes, así que se pueden escribir comandos mientras el eje se mueve o
+durante `G28`; las líneas se ejecutan al terminar el comando actual. Si se
+superan los 256 bytes, se descartan los caracteres nuevos. El guardado en
+flash desactiva las interrupciones durante el borrado/escritura del sector,
+por lo que lo tecleado en ese breve intervalo puede perderse.
+
 | Comando | Efecto |
 |---------|--------|
 | `G28` | Calibra los dos topes, deja el eje en el origen y guarda en flash |
@@ -94,7 +101,7 @@ arrancar. `G28` siempre guarda; en este firmware no existe `--no-save`.
 |------|--------------|---------|
 | GPIO | bcm2835 | registros FIO del LPC1769 |
 | Persistencia | `limits.json` | flash, sector 29 (IAP) |
-| Consola | CLI con opciones | UART0 y comandos G-code |
+| Consola | CLI con opciones | UART0, recepción por interrupción |
 | Pantalla | OLED SSD1306 | no incluida |
 | Simulación | `make SIM=1` | no incluida (ver nota) |
 | Comandos | `--jog`, `--probe`, `--watch`, ... | `PROBE`, G-code |
@@ -102,9 +109,10 @@ arrancar. `G28` siempre guarda; en este firmware no existe `--no-save`.
 ## Verificación
 
 - `make -C firmware/lpc1769` compila y enlaza sin warnings (GCC ARM 13.2.1);
-  texto ~36.9 KB.
+  texto ~37.1 KB y bss ~1.1 KB (incluye el buffer de recepción de 256 B).
 - La tabla de vectores queda en `0x00000000` con SP `0x10008000`, Reset en
-  `0x00000CBD` y checksum válido en `0x1C` (suma de las 8 primeras palabras = 0).
+  `0x00000D7D`, UART0 en el offset `0x54` (IRQ 5) y checksum válido en `0x1C`
+  (suma de las 8 primeras palabras = 0).
 - La calibración y el intérprete se probaron en el host con una HAL simulada:
   recorrido 604 pasos, origen −45 con el antirrebote, `G0/G1`, `G90/G91` y
   `M114` correctos.
