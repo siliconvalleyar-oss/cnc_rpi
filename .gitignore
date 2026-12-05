@@ -26,3 +26,6 @@ Thumbs.db
 
 # Límites generados por la calibración (estado de la máquina)
 limits.json
+
+# Firmware LPC1769
+firmware/lpc1769/build/

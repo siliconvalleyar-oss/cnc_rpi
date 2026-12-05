@@ -24,9 +24,10 @@ public:
      * @param limits Límites de la máquina; G28 los actualiza y los guarda.
      * @param config Velocidades y márgenes de la calibración.
      * @param status Aviso de avance de la calibración (puede ser nullptr).
+     * @param save_limits false para que G28 no escriba limits.json (--no-save).
      */
     GcodeInterpreter(MachineLimits& limits, const AxisConfig& config,
-                     AxisStatusCallback status);
+                     AxisStatusCallback status, bool save_limits = true);
 
     /**
      * @brief Ejecuta una línea de G-code.
@@ -55,6 +56,7 @@ private:
     MachineLimits& limits_;
     AxisConfig config_;
     AxisStatusCallback status_;
+    bool save_limits_ = true;
     int position_steps_ = 0;
     double feed_mm_min_ = 300.0;
     bool absolute_ = true;

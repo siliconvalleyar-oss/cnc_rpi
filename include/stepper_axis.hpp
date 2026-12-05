@@ -3,7 +3,7 @@
  * @brief Control y calibración de un eje CNC con driver Pololu y dos sensores.
  *
  * @details Eje único (A4988/DRV8825) con sensor derecho en GPIO4 y final de
- * carrera izquierdo en GPIO13. La calibración busca ambos topes, aproxima cada
+ * carrera izquierdo en GPIO19. La calibración busca ambos topes, aproxima cada
  * borde despacio y deja el eje en el origen (tope derecho) listo para trabajar.
  *
  * @author Proyecto CNC (Raspberry Pi)
@@ -25,7 +25,7 @@ static constexpr int PIN_STEP = 20;
 static constexpr int PIN_DIR = 21;
 /** @brief GPIO de enable del driver (LOW = motor activado). */
 static constexpr int PIN_EN = 26;
-/** @brief GPIO del sensor derecho (IR). HIGH = detectado. */
+/** @brief GPIO del sensor derecho (IR). LOW = detectado (activo en bajo). */
 static constexpr int PIN_IR = 4;
 /** @brief GPIO del final de carrera izquierdo. LOW = pulsado (pull-up). */
 static constexpr int PIN_LIMIT_LEFT = 19;
@@ -53,8 +53,8 @@ struct AxisConfig {
     bool invert_dir = false;
     /** @brief true si el final de carrera izquierdo entrega HIGH al pulsarse. */
     bool left_active_high = false;
-    /** @brief true si el sensor derecho entrega HIGH al detectar (IR tipo FC-51
-     *  entrega LOW al detectar). */
+    /** @brief true si el sensor derecho entrega HIGH al detectar; por defecto
+     *  false (el módulo IR tipo FC-51 entrega LOW al detectar). */
     bool right_active_high = false;
 };
 
@@ -93,20 +93,20 @@ void axis_close();
 /** @brief Activa o desactiva el driver (EN es activo bajo). */
 void axis_enable(bool enabled);
 
-/** @brief Estado del sensor derecho (GPIO4), activo en HIGH. */
+/** @brief Estado del sensor derecho (GPIO4), activo en LOW. */
 bool axis_sensor_right();
 
-/** @brief Nivel crudo (sin interpretar) de GPIO4 y GPIO13. */
+/** @brief Nivel crudo (sin interpretar) de GPIO4 y GPIO19. */
 bool axis_raw_right();
 bool axis_raw_left();
 
-/** @brief Estado del final de carrera izquierdo (GPIO13), activo en LOW. */
+/** @brief Estado del final de carrera izquierdo (GPIO19), activo en LOW. */
 bool axis_sensor_left();
 
 /** @brief Invierte el nivel de DIR para corregir el sentido de giro. */
 void axis_set_invert_direction(bool invert);
 
-/** @brief Ajusta la polaridad del final de carrera izquierdo (GPIO13). */
+/** @brief Ajusta la polaridad del final de carrera izquierdo (GPIO19). */
 void axis_set_left_active_high(bool active_high);
 
 /** @brief Ajusta la polaridad del sensor derecho (GPIO4). */
@@ -135,7 +135,7 @@ void axis_scan_inputs(int ms);
 
 /**
  * @brief Prueba eléctrica de los pines de sensores.
- * @details Lee GPIO4 y GPIO13 con pull-up y con pull-down: si el nivel sigue al
+ * @details Lee GPIO4 y GPIO19 con pull-up y con pull-down: si el nivel sigue al
  * pull, el pin está flotando (no hay sensor conectado ahí); si queda fijo, algo
  * lo está manejando. Al terminar deja los pines como los configura axis_init().
  */
@@ -154,7 +154,7 @@ void axis_move(int steps, int delay_us);
  * @details Secuencia:
  *   1. Búsqueda rápida del tope derecho (GPIO4).
  *   2. Retracción y aproximación lenta al borde derecho (referencia 0).
- *   3. Retracción y búsqueda rápida del tope izquierdo (GPIO13).
+ *   3. Retracción y búsqueda rápida del tope izquierdo (GPIO19).
  *   4. Liberación y aproximación lenta al borde izquierdo.
  *   5. Vuelta al tope derecho: el eje queda en el origen, con ambos sensores
  *      libres.

@@ -2,7 +2,7 @@
  * @file StepperAxis.cpp
  * @brief Control y calibración de un eje CNC (bcm2835) con dos sensores.
  *
- * @details Sensor derecho en GPIO4 (IR, activo en HIGH) y final de carrera
+ * @details Sensor derecho en GPIO4 (IR, activo en LOW) y final de carrera
  * izquierdo en GPIO19 (conmutador a GND con pull-up, activo en LOW). El pulso
  * STEP es corto y fijo (2 us) y el resto del período queda en bajo, igual que
  * el demo de referencia de la Pololu, para que cada paso ocupe exactamente el
@@ -161,6 +161,7 @@ class Debouncer {
 public:
     bool update(bool level) {
         if (count_ < DEBOUNCE_SAMPLES) {
+            buffer_[count_] = level;
             ++count_;
             samples_ += level ? 1 : 0;
             return samples_ * 2 > count_;   // mayoría de lo leído hasta ahora

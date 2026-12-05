@@ -101,7 +101,7 @@ const char* option_value(int argc, char** argv, int* index,
 
 /** @brief Ejecuta un archivo de G-code (o stdin con "-"). */
 int run_gcode(const char* path, cnc::MachineLimits& limits,
-              const cnc::AxisConfig& config) {
+              const cnc::AxisConfig& config, bool save_limits) {
     std::FILE* file = std::strcmp(path, "-") == 0 ? stdin : std::fopen(path, "r");
     if (!file) {
         std::printf("Error: no se pudo abrir %s\n", path);
@@ -119,7 +119,8 @@ int run_gcode(const char* path, cnc::MachineLimits& limits,
         cnc::display_message("Sin calibrar", "Ejecute G28");
     }
 
-    cnc::GcodeInterpreter interpreter(limits, config, status_callback);
+    cnc::GcodeInterpreter interpreter(limits, config, status_callback,
+                                      save_limits);
     char line[160];
     while (std::fgets(line, sizeof(line), file)) {
         if (!interpreter.execute(line)) {
@@ -325,7 +326,7 @@ int main(int argc, char** argv) {
     }
 
     if (gcode_path != nullptr) {
-        return run_gcode(gcode_path, limits, config);
+        return run_gcode(gcode_path, limits, config, save);
     }
 
     // Sin argumentos: calibración completa del eje.

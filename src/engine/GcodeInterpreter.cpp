@@ -51,8 +51,12 @@ std::string clean_line(const char* line) {
 
 GcodeInterpreter::GcodeInterpreter(MachineLimits& limits,
                                    const AxisConfig& config,
-                                   AxisStatusCallback status)
-    : limits_(limits), config_(config), status_(status) {
+                                   AxisStatusCallback status,
+                                   bool save_limits)
+    : limits_(limits),
+      config_(config),
+      status_(status),
+      save_limits_(save_limits) {
     position_steps_ = limits_.origin_step;
 }
 
@@ -72,7 +76,9 @@ bool GcodeInterpreter::home() {
     if (config_.steps_per_mm > 0.0) {
         limits_.steps_per_mm = config_.steps_per_mm;
     }
-    limits_save(limits_);
+    if (save_limits_) {
+        limits_save(limits_);
+    }
 
     position_steps_ = cal.origin_steps;
     std::printf("G28: origen en el paso %d, recorrido %d pasos.\n",
@@ -99,8 +105,14 @@ bool GcodeInterpreter::move_to(int target_steps, double feed_mm_min) {
 
     const int delta = target - position_steps_;
     if (delta == 0) {
-        std::printf("Sin movimiento: ya está en X = %.3f mm.\n",
-                    -static_cast<double>(position_steps_) / limits_.steps_per_mm);
+        if (limits_.steps_per_mm > 0.0) {
+            std::printf("Sin movimiento: ya está en X = %.3f mm.\n",
+                        -static_cast<double>(position_steps_) /
+                            limits_.steps_per_mm);
+        } else {
+            std::printf("Sin movimiento: ya está en el paso %d.\n",
+                        position_steps_);
+        }
         return true;
     }
 
