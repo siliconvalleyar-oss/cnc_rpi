@@ -71,18 +71,20 @@ int app_main() {
     board::init();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-    std::printf("\nCNC Controller v%s (LPC1769)\n", FW_VERSION);
-    std::printf("UART0 115200 8N1 - escriba HELP para los comandos\n");
-    std::printf("Eje: STEP=P0.4 DIR=P0.5 EN=P0.6 derecho=P0.7 izquierdo=P0.8\n");
-
     cnc::axis_init();
     cnc::AxisConfig config;
 
-    if (cnc::limits_load(g_limits) && g_limits.calibrated) {
-        if (g_limits.steps_per_mm > 0.0) {
-            config.steps_per_mm = g_limits.steps_per_mm;
-        }
-        std::printf("Flash: recorrido %d pasos, origen %d pasos",
+    // La calibración se lee antes de imprimir para que la línea de arranque
+    // lleve versión y flash juntas: scripts/flash_and_test.py la parsea como
+    // una sola línea (banner + recorrido + origen).
+    const bool calibrated = cnc::limits_load(g_limits) && g_limits.calibrated;
+    if (calibrated && g_limits.steps_per_mm > 0.0) {
+        config.steps_per_mm = g_limits.steps_per_mm;
+    }
+
+    std::printf("\nCNC Controller v%s (LPC1769)", FW_VERSION);
+    if (calibrated) {
+        std::printf(": recorrido %d pasos, origen %d pasos",
                     g_limits.travel_steps, g_limits.origin_step);
         if (g_limits.steps_per_mm > 0.0) {
             std::printf(" (%.2f mm)",
@@ -91,8 +93,10 @@ int app_main() {
         }
         std::printf("\n");
     } else {
-        std::printf("Flash: sin calibración válida; ejecute G28.\n");
+        std::printf(": sin calibración en flash; ejecute G28\n");
     }
+    std::printf("UART0 115200 8N1 - escriba HELP para los comandos\n");
+    std::printf("Eje: STEP=P0.4 DIR=P0.5 EN=P0.6 derecho=P0.7 izquierdo=P0.8\n");
 
     cnc::GcodeInterpreter interpreter(g_limits, config, status_callback, true);
 

@@ -7,16 +7,18 @@ Pasos:
    checksum de arranque del LPC en 0x1C.
 2. Detecta el puerto USB-serie y programa la placa con ``lpc21isp``. El
    LPC1769 debe estar en modo ISP: **P2.10 a GND al resetear**.
-3. Espera el banner de arranque, envía ``PROBE`` y comprueba que informa de
-   los dos sensores (P0.7 y P0.8).
-4. Con ``--home`` envía ``G28``, espera la calibración y verifica el origen y
-   el recorrido informados, más un ``M114``.
+3. Espera la línea de arranque (versión y calibración en flash), envía
+   ``PROBE`` y comprueba que informa de los dos sensores (P0.7 y P0.8).
+4. Con ``--home`` envía ``G28``, espera la calibración, contrasta el
+   recorrido medido con la tabla de referencia (``--expected-travel``,
+   ``--travel-tolerance``) y verifica el origen y un ``M114``.
 5. Con ``--persist`` pide pulsar RESET y comprueba que la flash conserva la
    calibración (mismos pasos de recorrido y origen).
 
 Uso típico:
 
     ./scripts/flash_and_test.py --build --home --persist
+    ./scripts/flash_and_test.py --home --expected-travel 620 --travel-tolerance 15
 
 Sin placa conectada, ``--check`` informa del entorno y ``--selftest`` valida
 los parsers de la consola sin abrir el puerto.
@@ -44,8 +46,19 @@ BAUD = 115200
 ISP_SPEED = "115200"
 ISP_XTAL = "12000"
 
+# Tabla de referencia de docs/HARDWARE.md (calibración simulada, --release 40
+# y antirrebote de 5 muestras). En placa se acepta una diferencia pequeña.
+REFERENCE_TRAVEL = 604
+REFERENCE_TOLERANCE = 10
+
 # Salidas del firmware (main.cpp / gcode_interpreter.cpp).
-RE_BANNER = re.compile(r"CNC Controller v(\S+)")
+# La línea de arranque trae versión y calibración juntas: es la única que hay
+# que leer para saber el firmware y la flash.
+RE_START = re.compile(
+    r"CNC Controller v(?P<version>\S+)[^\n]*?: "
+    r"(?:recorrido (?P<travel>\d+) pasos, origen (?P<origin>-?\d+) pasos"
+    r"|(?P<nocal>sin calibración[^\n]*))"
+)
 RE_P07 = re.compile(
     r"P0\.7 derecho\s*:\s*(ACTIVO|libre)\s*\(nivel (HIGH|LOW)\)"
 )
@@ -58,7 +71,6 @@ RE_G28_ANY = re.compile(
     r"(?P<ok>G28: origen en el paso (-?\d+), recorrido (\d+) pasos)"
     r"|(?P<fail>G28: calibración incompleta)"
 )
-RE_FLASH = re.compile(r"Flash: recorrido (\d+) pasos, origen (-?\d+) pasos")
 RE_M114 = re.compile(r"X = (-?[\d.]+) mm \(paso (-?\d+), recorrido \d+ pasos\)")
 RE_UART_DROPPED = re.compile(r"UART: (\d+) caracteres descartados")
 RE_PROMPT = re.compile(r">\s*$", re.MULTILINE)
@@ -79,6 +91,11 @@ class EnvError(Exception):
 
 def say(message: str) -> None:
     print(message, flush=True)
+
+
+def travel_within(travel: int, expected: int, tolerance: int) -> bool:
+    """¿El recorrido medido cae dentro de la tolerancia de la referencia?"""
+    return abs(travel - expected) <= tolerance
 
 
 def check_bin_checksum(path: str) -> int:
@@ -192,11 +209,16 @@ class Console:
 
 
 def wait_ready(console: Console) -> str | None:
-    """Espera el banner; si la placa ya estaba arrancada, el prompt."""
-    banner = console.wait_for(RE_BANNER, 15.0, "el banner de arranque")
-    if banner:
-        say(f"{OK} firmware {banner.group(1)} en marcha")
-        return banner.group(1)
+    """Espera la línea de arranque; si ya estaba arrancada, el prompt."""
+    start = console.wait_for(RE_START, 15.0, "la línea de arranque")
+    if start:
+        say(f"{OK} firmware {start.group('version')} en marcha")
+        if start.group("nocal"):
+            say(f"{WARN} la flash no tiene calibración; use --home para G28.")
+        else:
+            say(f"{OK} flash: recorrido {start.group('travel')} pasos, "
+                f"origen {start.group('origin')} pasos")
+        return start.group("version")
 
     # El banner solo se imprime al arrancar: si la placa ya estaba en marcha
     # (por ejemplo con --no-flash) basta con el prompt.
@@ -241,7 +263,8 @@ def test_probe(console: Console) -> None:
         say(f"{OK} UART: 0 caracteres descartados")
 
 
-def test_home(console: Console, timeout: float) -> tuple[int, int]:
+def test_home(console: Console, timeout: float, expected_travel: int,
+              tolerance: int) -> tuple[int, int]:
     say("\n== G28: calibración de los dos topes ==")
     say("El eje se moverá hasta los topes. No introduzca las manos.")
     console.send("G28")
@@ -260,6 +283,23 @@ def test_home(console: Console, timeout: float) -> tuple[int, int]:
         raise AssertionError(f"recorrido inválido: {travel} pasos.")
     say(f"{OK} G28: origen {origin}, recorrido {travel} pasos")
 
+    # Contraste con la tabla de referencia de docs/HARDWARE.md.
+    if expected_travel <= 0:
+        say(f"{WARN} comprobación del recorrido desactivada "
+            f"(--expected-travel 0).")
+    elif not travel_within(travel, expected_travel, tolerance):
+        raise AssertionError(
+            f"recorrido medido {travel} pasos fuera de la referencia "
+            f"{expected_travel} ± {tolerance} pasos "
+            f"(diferencia {travel - expected_travel:+d}). Revise rozamiento, "
+            "corriente del driver o pasos perdidos; si la mecánica es "
+            "distinta, ajuste --expected-travel o --travel-tolerance."
+        )
+    else:
+        say(f"{OK} recorrido {travel} pasos dentro de la referencia "
+            f"{expected_travel} ± {tolerance} pasos "
+            f"({travel - expected_travel:+d})")
+
     console.send("M114")
     m114 = console.wait_for(RE_M114, 5.0, "M114")
     if not m114:
@@ -276,25 +316,26 @@ def test_persistence(console: Console, origin: int, travel: int) -> None:
     say("\n== Persistencia en flash ==")
     say("Pulse RESET en la placa (o desconecte y reconecte la alimentación) "
         "para reiniciar el firmware.")
-    banner = None
+    start = None
     for attempt in range(1, 3):
         console.ser.reset_input_buffer()
         console.pending = ""
-        banner = console.wait_for(RE_BANNER, 45.0, "el banner tras el reset")
-        if banner:
+        start = console.wait_for(RE_START, 45.0,
+                                 "la línea de arranque tras el reset")
+        if start:
             break
         if attempt == 1:
             say("  Pulse RESET otra vez mientras el script espera.")
-    if not banner:
+    if not start:
         raise AssertionError(
             "no reinició: pulse RESET y compruebe que la consola sigue a 115200."
         )
-    flash = console.wait_for(RE_FLASH, 10.0, "la calibración en flash")
-    if not flash:
+    if start.group("nocal"):
         raise AssertionError(
             "tras el reset no se leyó una calibración válida de la flash."
         )
-    saved_travel, saved_origin = int(flash.group(1)), int(flash.group(2))
+    saved_travel = int(start.group("travel"))
+    saved_origin = int(start.group("origin"))
     if (saved_travel, saved_origin) != (travel, origin):
         raise AssertionError(
             f"la flash conserva recorrido {saved_travel} y origen "
@@ -311,13 +352,17 @@ def test_persistence(console: Console, origin: int, travel: int) -> None:
 def selftest() -> int:
     """Valida los parsers con salidas de ejemplo, sin hardware."""
     samples = [
-        (RE_BANNER, "CNC Controller v1.1.0-lpc1769 (LPC1769)", 1),
+        (RE_START, "CNC Controller v1.1.0-lpc1769 (LPC1769): recorrido 604 "
+                   "pasos, origen -45 pasos\n", 4),
+        (RE_START, "CNC Controller v1.1.0-lpc1769 (LPC1769): recorrido 604 "
+                   "pasos, origen -45 pasos (7.55 mm)\n", 4),
+        (RE_START, "CNC Controller v1.1.0-lpc1769 (LPC1769): sin calibración "
+                   "en flash; ejecute G28\n", 4),
         (RE_P07, "      P0.7 derecho  : libre (nivel HIGH)\n", 2),
         (RE_P08, "      P0.8 izquierdo: ACTIVO (nivel LOW)\n", 2),
         (RE_G28_ANY, "G28: origen en el paso -45, recorrido 604 pasos.\n", 4),
         (RE_G28_ANY, "G28: calibración incompleta; el eje no quedó "
                      "referenciado.\n", 4),
-        (RE_FLASH, "Flash: recorrido 604 pasos, origen -45 pasos\n", 2),
         (RE_UART_DROPPED, "      UART: 3 caracteres descartados\n", 1),
         (RE_M114, "X = 0.000 mm (paso -45, recorrido 604 pasos)\n", 2),
     ]
@@ -335,6 +380,27 @@ def selftest() -> int:
         failures += 1
     else:
         say(f"{OK} RE_P07 rechaza líneas incompletas")
+
+    # Tolerancia del recorrido contra la referencia.
+    tolerance_failures = 0
+    for travel, expected, tolerance, ok in (
+        (604, 604, 10, True),
+        (614, 604, 10, True),
+        (594, 604, 10, True),
+        (615, 604, 10, False),
+        (593, 604, 10, False),
+        (604, 604, 0, True),
+        (605, 604, 0, False),
+    ):
+        if travel_within(travel, expected, tolerance) != ok:
+            say(f"{FAIL} travel_within({travel}, {expected}, {tolerance}) "
+                f"debería ser {ok}")
+            tolerance_failures += 1
+    if tolerance_failures:
+        failures += tolerance_failures
+    else:
+        say(f"{OK} tolerancia del recorrido "
+            f"(referencia {REFERENCE_TRAVEL} pasos)")
 
     if failures:
         say(f"\n{failures} comprobación(es) fallida(s).")
@@ -385,10 +451,15 @@ def check_environment(args: argparse.Namespace) -> int:
         say(f"{FAIL} {error}")
         problems += 1
 
-    say("\nPlan de prueba: " + (
-        "flash + PROBE" + (" + G28" if args.home else "") +
-        (" + persistencia" if args.persist else "")
-    ))
+    plan = "flash + PROBE"
+    if args.home:
+        plan += " + G28"
+        if args.expected_travel > 0:
+            plan += (f" (recorrido {args.expected_travel} ± "
+                     f"{args.travel_tolerance} pasos)")
+    if args.persist:
+        plan += " + persistencia"
+    say("\nPlan de prueba: " + plan)
     return 0 if problems == 0 else 2
 
 
@@ -437,6 +508,15 @@ def main(argv: list[str]) -> int:
                         help="no pide confirmación del modo ISP")
     parser.add_argument("--timeout", type=float, default=180.0,
                         help="segundos máximos para G28 (180 por defecto)")
+    parser.add_argument("--expected-travel", type=int,
+                        default=REFERENCE_TRAVEL,
+                        help="recorrido de referencia en pasos de la tabla de "
+                             f"docs/HARDWARE.md ({REFERENCE_TRAVEL}); 0 para "
+                             "no comprobarlo")
+    parser.add_argument("--travel-tolerance", type=int,
+                        default=REFERENCE_TOLERANCE,
+                        help="tolerancia del recorrido en pasos "
+                             f"({REFERENCE_TOLERANCE})")
     parser.add_argument("--isp-speed", default=ISP_SPEED,
                         help=f"velocidad de lpc21isp ({ISP_SPEED})")
     parser.add_argument("--isp-xtal", default=ISP_XTAL,
@@ -477,7 +557,10 @@ def main(argv: list[str]) -> int:
             test_probe(console)
             origin = travel = None
             if args.home:
-                origin, travel = test_home(console, args.timeout)
+                origin, travel = test_home(
+                    console, args.timeout,
+                    args.expected_travel, args.travel_tolerance,
+                )
             if args.persist:
                 test_persistence(console, origin, travel)
         finally:

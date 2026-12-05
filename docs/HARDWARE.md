@@ -117,6 +117,40 @@ Esta sección aplica al firmware `firmware/lpc1769` (ver también su
 | Final de carrera izquierdo | P0.8 |
 | Consola UART0 | P0.2 (TX) / P0.3 (RX), 115200 8N1 |
 
+### Conexión del adaptador USB-serie
+
+La consola es UART0 a 115200 8N1, sin paridad ni control de flujo. El
+adaptador debe trabajar a **3.3 V**: el LPC1769 no tolera 5 V en sus pines.
+
+| Adaptador USB-serie | LPC1769 | Notas |
+|---------------------|---------|-------|
+| TX | P0.3 (RXD0) | TX del adaptador al RX de la placa |
+| RX | P0.2 (TXD0) | RX del adaptador al TX de la placa (cruzar) |
+| GND | GND | **imprescindible**: referencia común también con el driver |
+| 3V3 / VCC | 3.3 V (opcional) | solo si el adaptador alimenta la lógica; si la placa ya tiene fuente, dejar sin conectar |
+| 5V | no conectar | 5 V en P0.2/P0.3 daña el microcontrolador |
+
+Si la consola no muestra nada, el fallo habitual es no cruzar TX/RX o no unir
+GND. Con el adaptador en `/dev/ttyUSB0`, abrir la consola con
+`screen /dev/ttyUSB0 115200` (`Ctrl-A K` para salir) y no dejar otro terminal
+ocupando el puerto mientras se flashea.
+
+### Jumper de ISP (P2.10)
+
+El bootloader serie del LPC1769 solo se activa si **P2.10 está a GND en el
+instante del reset**. P2.10 tiene pull-up interno, así que basta un jumper o
+un cable a GND:
+
+| Momento | P2.10 | RESET |
+|---------|-------|-------|
+| Grabar por ISP | a GND (jumper puesto) | pulsar y soltar antes de que `lpc21isp` sincronice |
+| Ejecutar el firmware | libre (jumper retirado) | pulsar para arrancar |
+
+Tras grabar hay que **retirar el jumper y resetear**; si se queda puesto el
+firmware no arranca y no aparece el banner `CNC Controller v...`. `lpc21isp`
+sincroniza con la placa ya en modo ISP o pide el reset al empezar; el script
+espera la confirmación antes de lanzarlo.
+
 ### Antes de empezar
 
 1. Driver y motor alimentados (VMOT 8-35 V) con **GND común** con la placa;
@@ -138,7 +172,8 @@ lpc21isp firmware/lpc1769/build/cnc_lpc1769.bin /dev/ttyUSB0 115200 12000
 ```
 
 Usar el `.bin` (lleva el checksum de arranque), no el `.elf`. Si no aparece el
-banner `CNC Controller v...`, revisar que el jumper de ISP siga puesto.
+banner `CNC Controller v...`, revisar el cableado del adaptador (TX/RX
+cruzados, GND común) y que el jumper de ISP esté retirado.
 
 ### 2. PROBE: comprobar los sensores
 
@@ -195,8 +230,10 @@ Valores de referencia medidos en el host con la calibración simulada
 | Retracción del origen | 40 pasos + 5 del antirrebote |
 
 En placa el recorrido depende de la mecánica: se acepta una diferencia de unos
-±10 pasos. Si difiere más del 10 %, revisar rozamiento, corriente del driver o
-pasos perdidos. Conversión a milímetros con `steps_per_mm`:
+±10 pasos, que es la tolerancia con la que el script contrasta el recorrido
+medido con esta tabla (`--travel-tolerance`, por defecto 10 pasos). Si difiere
+más del 10 %, revisar rozamiento, corriente del driver o pasos perdidos.
+Conversión a milímetros con `steps_per_mm`:
 
 | `steps_per_mm` | Recorrido (mm) | Origen (mm) |
 |----------------|----------------|-------------|
@@ -213,15 +250,16 @@ una calibración con milímetros.
 
 ### 4. Persistencia de la calibración
 
-Pulsar RESET y comprobar que el arranque lee la flash:
+El arranque muestra la versión y la calibración en una sola línea, que es la
+que lee el script de prueba. Pulsar RESET y comprobar que conserva los valores:
 
 ```
-Flash: recorrido 604 pasos, origen -45 pasos
+CNC Controller v1.1.0-lpc1769 (LPC1769): recorrido 604 pasos, origen -45 pasos
 ```
 
-Si en su lugar aparece `Flash: sin calibración válida`, el guardado falló: el
-sector 29 (`0x78000`) debe estar fuera de la imagen y el guardado ocurre al
-final de cada `G28`.
+Si en su lugar aparece `CNC Controller v...: sin calibración en flash; ejecute
+G28`, el guardado falló: el sector 29 (`0x78000`) debe estar fuera de la imagen
+y el guardado ocurre al final de cada `G28`.
 
 ### 5. Prueba automática
 
@@ -231,19 +269,32 @@ CI o en un banco de pruebas:
 ```bash
 make -C firmware/lpc1769 flash-test
 # equivalente a: scripts/flash_and_test.py --build --home --persist
+
+# si la mecánica da otro recorrido, ajustar la referencia o la tolerancia:
+./firmware/lpc1769/scripts/flash_and_test.py --home \
+    --expected-travel 620 --travel-tolerance 15
+# también se puede desactivar la comparación (solo avisa):
+./firmware/lpc1769/scripts/flash_and_test.py --home --expected-travel 0
 ```
+
+Tras `G28` el script compara el recorrido informado con la tabla de referencia
+(604 pasos ± 10): informa `[ OK ] recorrido N pasos dentro de la referencia`
+o falla con la diferencia medida. `--expected-travel` y `--travel-tolerance`
+son la referencia y la tolerancia en pasos.
 
 | Código | Significado |
 |--------|-------------|
-| 0 | Banner, `PROBE`, `G28`, `M114` y persistencia correctos |
-| 1 | Fallo de prueba (sin banner, sensor ausente, `G28` incompleto, posición o flash distinta) |
+| 0 | Línea de arranque, `PROBE`, `G28`, recorrido dentro de tolerancia, `M114` y persistencia correctos |
+| 1 | Fallo de prueba (sin arranque, sensor ausente, `G28` incompleto, recorrido fuera de tolerancia, posición o flash distinta) |
 | 2 | Entorno incompleto: falta `lpc21isp`/`pyserial`, el `.bin` o el puerto serie |
 
 ### Fallos típicos
 
 | Síntoma | Causa probable |
 |---------|----------------|
-| No llega el banner | Jumper de ISP puesto, `.elf` flasheado sin checksum, puerto equivocado, otra consola abierta |
+| No llega el banner | Jumper de ISP puesto, `.elf` flasheado sin checksum, TX/RX sin cruzar, GND sin unir, puerto equivocado, otra consola abierta |
+| `lpc21isp` no sincroniza | P2.10 no estaba a GND al resetear, adaptador a 5 V o puerto ocupado |
+| Recorrido fuera de tolerancia | Mecánica distinta (ajustar `--expected-travel`/`--travel-tolerance`) o pasos perdidos por rozamiento/corriente |
 | `G28` no termina | Driver sin VMOT, motor desconectado o sensor que nunca se activa |
 | `G28: calibración incompleta` | Un tope no se detectó: revisar `PROBE` y el cableado |
 | El eje gira al revés | Sentido de la bobina o cableado de `DIR` (P0.5): invertir una fase del motor |

@@ -54,9 +54,10 @@ el grabador que use la placa:
 lpc21isp build/cnc_lpc1769.bin /dev/ttyUSB0 115200 12000
 ```
 
-La velocidad y el puerto dependen del adaptador USB-serie. Si se usa el `.elf`
-con un grabador que no recalcule el checksum, el LPC1769 puede quedarse en
-modo ISP: flashear el `.bin`.
+La velocidad y el puerto dependen del adaptador USB-serie (ver el cableado
+TX/RX, GND y el jumper en `docs/HARDWARE.md`). Si se usa el `.elf` con un
+grabador que no recalcule el checksum, el LPC1769 puede quedarse en modo ISP:
+flashear el `.bin`.
 
 ## Flasheo y prueba automática
 
@@ -80,26 +81,40 @@ El script:
    arranque y autodetecta `/dev/ttyUSB*` o `/dev/ttyACM*` (o `--port`).
 2. Programa con `lpc21isp`; pide confirmación cuando la placa ya está en modo
    ISP (omitir con `--yes`).
-3. Espera el banner `CNC Controller v...` y ejecuta `PROBE`, exigiendo las
+3. Espera la línea de arranque `CNC Controller v...: recorrido ... pasos,
+   origen ... pasos` (versión y flash juntas) y ejecuta `PROBE`, exigiendo las
    líneas de **P0.7** y **P0.8** con su nivel crudo, y avisa si el contador
    de caracteres descartados por la UART no es 0.
-4. Con `--home` ejecuta `G28` (mueve el eje), comprueba origen y recorrido y
-   valida que `M114` coincida con el paso de origen.
-5. Con `--persist` pide pulsar RESET y exige que el mensaje `Flash: recorrido
-   ... origen ...` coincida con lo calibrado.
+4. Con `--home` ejecuta `G28` (mueve el eje), contrasta el recorrido medido con
+   la tabla de referencia (604 pasos por defecto, `--expected-travel`, con
+   `--travel-tolerance` pasos de margen), comprueba el origen y valida que
+   `M114` coincida con el paso de origen.
+5. Con `--persist` pide pulsar RESET y exige que la línea de arranque conserve
+   el mismo recorrido y origen.
 
 Códigos de salida: `0` correcto, `1` fallo de prueba, `2` entorno incompleto
 (falta herramienta, puerto o binario). Opciones útiles: `--no-flash` para
 probar un firmware ya grabado, `--timeout` para calibrar el tiempo de `G28`,
-`--check` para revisar herramientas/puerto sin tocar la placa y `--selftest`
-para validar los parsers con salidas de ejemplo.
+`--expected-travel` y `--travel-tolerance` para ajustar la referencia del
+recorrido (`--expected-travel 0` desactiva la comparación), `--check` para
+revisar herramientas/puerto sin tocar la placa y `--selftest` para validar los
+parsers con salidas de ejemplo.
 
 > `G28` y `--home` mueven el eje hasta los topes: el script avisa antes de
 > empezar, pero hay que dejar el recorrido libre antes de lanzarlo.
 
 ## Consola
 
-Al arrancar se leen los límites de la flash y se muestra un prompt `>`.
+Al arrancar se leen los límites de la flash y se imprime una única línea con la
+versión y la calibración guardada, seguida del prompt `>`:
+
+```
+CNC Controller v1.1.0-lpc1769 (LPC1769): recorrido 604 pasos, origen -45 pasos
+```
+
+Sin calibración válida la misma línea termina en `sin calibración en flash;
+ejecute G28`. El script de prueba parsea esa línea para conocer versión y
+flash.
 
 La recepción usa la interrupción de UART0 (IRQ 5) y un buffer circular de
 256 bytes, así que se pueden escribir comandos mientras el eje se mueve o
@@ -158,9 +173,10 @@ arrancar. `G28` siempre guarda; en este firmware no existe `--no-save`.
   recorrido 604 pasos, origen −45 con el antirrebote, `G0/G1`, `G90/G91` y
   `M114` correctos.
 - `scripts/flash_and_test.py` se validó contra un firmware simulado en un
-  pseudo-terminal (`--no-flash`): banner, `PROBE`, `G28`, `M114` y
-  persistencia, más los códigos de salida 0/1/2 y el caso de `G28`
-  incompleto. La ruta de `lpc21isp` solo se ejecuta con placa conectada.
+  pseudo-terminal (`--no-flash`): línea de arranque, `PROBE`, `G28`, `M114` y
+  persistencia, el recorrido dentro y fuera de tolerancia (código 1) y el caso
+  de `G28` incompleto. La ruta de `lpc21isp` solo se ejecuta con placa
+  conectada.
 
 **No se probó en hardware real** en este entorno: no hay LPC1769 conectado.
 Antes de usarlo, verificar con `PROBE` la polaridad de los sensores, el sentido
