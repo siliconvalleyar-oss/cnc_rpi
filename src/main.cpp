@@ -67,10 +67,12 @@ int main(int argc, char* argv[]) {
 
         // Reducir velocidad gradualmente (aumentar delay = ir más lento)
         static int min_delay = 50;  // Delay mínimo en µs
-        if (step_delay_ > min_delay) {
-            step_delay_ -= 30;  // Reducir 30µs cada ciclo
-            if (step_delay_ < min_delay) step_delay_ = min_delay;
-            std::printf("Velocidad actual: %dµs (mínimo: %dµs)\n", step_delay_, min_delay);
+        int current_delay = device->getStepDelay();
+        if (current_delay > min_delay) {
+            current_delay -= 30;  // Reducir 30µs cada ciclo
+            if (current_delay < min_delay) current_delay = min_delay;
+            device->step_delay_ = current_delay;  // Actualizar en el objeto
+            std::printf("Velocidad actual: %dµs (mínimo: %dµs)\n", current_delay, min_delay);
         }
 
         std::printf("Ciclo: Cambiando dirección (delay actual: %dµs)...\n", device->getStepDelay());

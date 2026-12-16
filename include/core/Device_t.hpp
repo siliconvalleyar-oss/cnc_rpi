@@ -200,6 +200,9 @@ private:
     /** @brief Obtiene el delay actual entre pasos */
     int getStepDelay() const { return step_delay_; }
 
+    /** @brief Establece el delay entre pasos */
+    public: void setStepDelay(int delay) { step_delay_ = delay; }
+
 /** @brief Contador de pasos realizados en la secuencia actual. */
     int stepsTaken_;
 
