@@ -1,194 +1,440 @@
-/**
- * @file SSD1306_OLED.cpp
- * @brief Implementación del controlador SSD1306.
- */
+/*
+* Project Name: SSD1306_OLED_RPI
+* Author: Gavin Lyons.
+* URL: https://github.com/gavinlyonsrepo/SSD1306_OLED_RPI
+*/
 
-#include "oled/SSD1306_OLED.hpp"
-#include "oled/SSD1306_OLED_font.hpp"
-#include <iostream>
+#include "SSD1306_OLED.hpp"
+#include <stdbool.h>
+#include <stdlib.h>   // malloc / free
+#include <unistd.h>   // usleep
 
-extern "C" {
-#include <bcm2835.h>
+// Delay en milisegundos usando usleep de POSIX (reemplaza a bcm2835_delay).
+#define OLED_DELAY_MS(ms) usleep((ms) * 1000)
+
+// Implementación del destructor: libera el frame buffer asignado en el constructor.
+SSD1306::~SSD1306()
+{
+	// Cierra el adaptador I2C si quedó abierto.
+	if (_I2C_fd >= 0) {
+		SSD1306LinuxI2C::i2c_close(_I2C_fd);
+		_I2C_fd = -1;
+	}
+	free(buffer);
+	buffer = nullptr;
 }
 
-SSD1306::SSD1306(uint8_t width, uint8_t height)
-    : width_(width)
-    , height_(height)
-    , pages_(height / 8)
-    , initialized_(false)
-    , i2c_addr_(SSD1306_I2C_ADDR) {
-    memset(buffer_, 0, sizeof(buffer_));
+SSD1306  :: SSD1306(int16_t oledwidth, int16_t oledheight) :SSD1306_graphics(oledwidth, oledheight)
+{
+	_OLED_HEIGHT = oledheight;
+	_OLED_WIDTH = oledwidth;
+	_OLED_PAGE_NUM = (_OLED_HEIGHT/8); 
+	bufferWidth = _OLED_WIDTH;
+	bufferHeight = _OLED_HEIGHT;
+	// Asigna la memoria para el frame buffer de la pantalla.
+	// (buffer se declara como nullptr en el header; sin esta asignación,
+	//  funciones como OLEDclearBuffer() harían memset sobre NULL -> segfault).
+	// Se usa malloc/free (en vez de new[]/delete[]) para no incluir <new>,
+	// que entra en conflicto con la macro swap del header OLED en GCC 10/11.
+	buffer = (uint8_t*) malloc((size_t)(oledwidth * (oledheight / 8)));
+	if (buffer == nullptr) {
+		printf("Error: No se pudo asignar el buffer OLED\n");
+	}
 }
 
-SSD1306::~SSD1306() {
-    if (initialized_) {
-        setDisplayOn(false);
-    }
+// Desc: begin Method initialise OLED
+// Param 1  :: I2C speed default = 0 
+// 0 = //bcm2835_i2c_set_baudrate(100000); //100k baudrate
+// > 0 = BCM2835_I2C_CLOCK_DIVIDER, choices = 2500 , 622 , 150 , 148
+// Param 2:: I2C address by default 0x3C
+void SSD1306::OLEDbegin( uint16_t I2C_speed , uint8_t I2c_address)
+{
+	_I2C_speed = I2C_speed;
+	_I2C_address = I2c_address;
+	OLED_I2C_ON();
+	OLEDinit();
+	OLED_I2C_OFF();
 }
 
-bool SSD1306::initialize() {
-    // Secuencia de inicialización para SSD1306
-    sendCommand(SSD1306_DISPLAY_OFF);
-    sendCommand(SSD1306_SET_DISPLAY_CLOCK);
-    sendCommand(0x80);
-    sendCommand(SSD1306_SET_MULTIPLEX);
-    sendCommand(height_ - 1);
-    sendCommand(SSD1306_SET_DISPLAY_OFFSET);
-    sendCommand(0x00);
-    sendCommand(SSD1306_SET_START_LINE | 0x00);
-    sendCommand(SSD1306_CHARGE_PUMP);
-    sendCommand(0x14); // Enable charge pump
-    sendCommand(SSD1306_SET_MEMORY_ADDR);
-    sendCommand(0x00); // Horizontal addressing mode
-    sendCommand(SSD1306_SET_SEG_REMAP);
-    sendCommand(SSD1306_SET_COM_OUT_DIR);
-    sendCommand(SSD1306_SET_COM_PIN_CFG);
-    sendCommand((height_ == 64) ? 0x12 : 0x02);
-    sendCommand(SSD1306_SET_CONTRAST);
-    sendCommand(0xCF);
-    sendCommand(SSD1306_SET_PRECHARGE);
-    sendCommand(0xF1);
-    sendCommand(SSD1306_SET_VCOM_DETECT);
-    sendCommand(0x40);
-    sendCommand(SSD1306_DISPLAY_ALL_ON_RESUME);
-    sendCommand(SSD1306_NORMAL_DISPLAY);
-    sendCommand(SSD1306_DISPLAY_ON);
-
-    initialized_ = true;
-    return true;
+void SSD1306::OLED_I2C_ON()
+{
+	// Abre el adaptador I2C de Linux (/dev/i2c-1) y configura la dirección
+	// del esclavo. Usa ioctl (igual que i2cset/i2cget) y, a diferencia de
+	// bcm2835, funciona en Raspberry Pi 5 / Compute Module 5 (chip RP1).
+	_I2C_fd = SSD1306LinuxI2C::i2c_open(SSD1306LinuxI2C::I2C_DEV_PATH, _I2C_address);
+	if (_I2C_fd < 0) {
+		printf("Error: Cannot start I2C, Running root?\n");
+		return;
+	}
+	// Nota: la velocidad I2C la controla el driver del kernel
+	// (/boot/config.txt -> dtparam=i2c_arm_baudrate). El parámetro
+	// _I2C_speed (clock divider de bcm2835) ya no aplica aquí.
 }
 
-void SSD1306::clearDisplay() {
-    memset(buffer_, 0, sizeof(buffer_));
+// Desc: End I2C operations. 
+// I2C pins P1-03 (SDA) and P1-05 (SCL) 
+// are returned to their default INPUT behaviour. 
+void SSD1306::OLED_I2C_OFF(void)
+{
+	if (_I2C_fd >= 0) {
+		SSD1306LinuxI2C::i2c_close(_I2C_fd);
+		_I2C_fd = -1;
+	}
 }
 
-void SSD1306::display() {
-    // Establecer rango de columnas y páginas
-    sendCommand(SSD1306_SET_COLUMN_ADDR);
-    sendCommand(0);
-    sendCommand(width_ - 1);
-    sendCommand(SSD1306_SET_PAGE_ADDR);
-    sendCommand(0);
-    sendCommand(pages_ - 1);
-
-    // Enviar buffer completo
-    sendData(buffer_, width_ * pages_);
+// Call when powering down
+void SSD1306::OLEDPowerDown(void)
+{
+	OLEDEnable(0);
+	OLED_DELAY_MS(100);
 }
 
-void SSD1306::setContrast(uint8_t contrast) {
-    sendCommand(SSD1306_SET_CONTRAST);
-    sendCommand(contrast);
+// Desc: Called from OLEDbegin carries out Power on sequence and register init
+void SSD1306::OLEDinit()
+ {
+
+	OLED_DELAY_MS(SSD1306_INITDELAY);
+	
+	SSD1306_command( SSD1306_DISPLAY_OFF);
+	SSD1306_command( SSD1306_SET_DISPLAY_CLOCK_DIV_RATIO);
+	SSD1306_command( 0x80);
+	SSD1306_command( SSD1306_SET_MULTIPLEX_RATIO );
+	SSD1306_command( _OLED_HEIGHT - 1 );
+	SSD1306_command( SSD1306_SET_DISPLAY_OFFSET );
+	SSD1306_command(0x00);
+	SSD1306_command( SSD1306_SET_START_LINE|0x00);
+	SSD1306_command( SSD1306_CHARGE_PUMP );
+	SSD1306_command(0x14);
+	SSD1306_command( SSD1306_MEMORY_ADDR_MODE );
+	SSD1306_command(0x00);  //Horizontal Addressing Mode is Used
+	SSD1306_command( SSD1306_SET_SEGMENT_REMAP| 0x01);
+	SSD1306_command( SSD1306_COM_SCAN_DIR_DEC );
+
+switch (_OLED_HEIGHT)
+{
+	case 64: 
+		SSD1306_command( SSD1306_SET_COM_PINS );
+		SSD1306_command( 0x12 );
+		SSD1306_command( SSD1306_SET_CONTRAST_CONTROL );
+		SSD1306_command(0xCF);
+	break;
+	case 32: 
+		SSD1306_command( SSD1306_SET_COM_PINS );
+		SSD1306_command( 0x02 );
+		SSD1306_command( SSD1306_SET_CONTRAST_CONTROL );
+		SSD1306_command(0x8F);
+	break;
+	case 16: // NOTE: not tested, lacking part. 
+		SSD1306_command( SSD1306_SET_COM_PINS );
+		SSD1306_command( 0x2 ); // ?
+		SSD1306_command( SSD1306_SET_CONTRAST_CONTROL );
+		SSD1306_command(0xAF);
+	break;
 }
 
-void SSD1306::invertDisplay(bool invert) {
-    sendCommand(invert ? 0xA7 : SSD1306_NORMAL_DISPLAY);
+	SSD1306_command( SSD1306_SET_PRECHARGE_PERIOD );
+	SSD1306_command( 0xF1 );
+	SSD1306_command( SSD1306_SET_VCOM_DESELECT );
+	SSD1306_command( 0x40 );
+	SSD1306_command( SSD1306_DISPLAY_ALL_ON_RESUME );
+	SSD1306_command( SSD1306_NORMAL_DISPLAY );
+	SSD1306_command( SSD1306_DEACTIVATE_SCROLL );
+	SSD1306_command( SSD1306_DISPLAY_ON );
+
+	OLED_DELAY_MS(SSD1306_INITDELAY);
 }
 
-void SSD1306::setDisplayOn(bool on) {
-    sendCommand(on ? SSD1306_DISPLAY_ON : SSD1306_DISPLAY_OFF);
+// Desc: Turns On Display
+// Param1: bits,  1  on , 0 off
+void SSD1306::OLEDEnable(uint8_t bits)
+{
+	OLED_I2C_ON();
+	bits ? SSD1306_command(SSD1306_DISPLAY_ON) : SSD1306_command(SSD1306_DISPLAY_OFF);
+	OLED_I2C_OFF();
 }
 
-void SSD1306::drawPixel(int x, int y, uint8_t color) {
-    if (x < 0 || x >= width_ || y < 0 || y >= height_) {
-        return;
-    }
-
-    int index = x + (y / 8) * width_;
-    if (color) {
-        buffer_[index] |= (1 << (y % 8));
-    } else {
-        buffer_[index] &= ~(1 << (y % 8));
-    }
+// Desc: Adjusts contrast
+// Param1: Contrast 0x00 to 0xFF , default 0x80
+void SSD1306::OLEDContrast(uint8_t contrast)
+{
+	OLED_I2C_ON();
+	SSD1306_command( SSD1306_SET_CONTRAST_CONTROL );
+	SSD1306_command(contrast);
+	OLED_I2C_OFF();
 }
 
-void SSD1306::drawLine(int x0, int y0, int x1, int y1, uint8_t color) {
-    // Algoritmo de Bresenham
-    int dx = abs(x1 - x0);
-    int dy = abs(y1 - y0);
-    int sx = (x0 < x1) ? 1 : -1;
-    int sy = (y0 < y1) ? 1 : -1;
-    int err = dx - dy;
 
-    while (true) {
-        drawPixel(x0, y0, color);
-
-        if (x0 == x1 && y0 == y1) break;
-
-        int e2 = 2 * err;
-        if (e2 > -dy) {
-            err -= dy;
-            x0 += sx;
-        }
-        if (e2 < dx) {
-            err += dx;
-            y0 += sy;
-        }
-    }
+// Desc: invert the display
+// Param1: true invert , false normal
+void SSD1306::OLEDInvert(bool value)
+{
+ OLED_I2C_ON();
+ value ? SSD1306_command( SSD1306_INVERT_DISPLAY ) : SSD1306_command( SSD1306_NORMAL_DISPLAY );
+ OLED_I2C_OFF();
 }
 
-void SSD1306::drawRect(int x, int y, int w, int h, uint8_t color) {
-    drawLine(x, y, x + w - 1, y, color);
-    drawLine(x, y + h - 1, x + w - 1, y + h - 1, color);
-    drawLine(x, y, x, y + h - 1, color);
-    drawLine(x + w - 1, y, x + w - 1, y + h - 1, color);
+// Desc: Fill the screen NOT the buffer with a datapattern
+// Param1: datapattern can be set to zero to clear screen (not buffer) range 0x00 to 0ff
+// Param2: optional delay in milliseconds can be set to zero normally.
+void SSD1306::OLEDFillScreen(uint8_t dataPattern, uint8_t delay)
+{
+	OLED_I2C_ON();
+	for (uint8_t row = 0; row < _OLED_PAGE_NUM; row++)
+	{
+		SSD1306_command( 0xB0 | row);
+		SSD1306_command(SSD1306_SET_LOWER_COLUMN);
+		SSD1306_command(SSD1306_SET_HIGHER_COLUMN);
+		for (uint8_t col = 0; col < _OLED_WIDTH; col++)
+		{
+			SSD1306_data(dataPattern);
+			OLED_DELAY_MS(delay);
+		}
+	}
+	OLED_I2C_OFF();
 }
 
-void SSD1306::fillRect(int x, int y, int w, int h, uint8_t color) {
-    for (int i = x; i < x + w; i++) {
-        for (int j = y; j < y + h; j++) {
-            drawPixel(i, j, color);
-        }
-    }
+// Desc: Fill the chosen page(1-8)  with a datapattern
+// Param1: datapattern can be set to 0 to FF (not buffer)
+// Param2: optional delay in milliseconds can be set to zero normally.
+void SSD1306::OLEDFillPage(uint8_t page_num, uint8_t dataPattern,uint8_t mydelay)
+{
+	OLED_I2C_ON();
+	uint8_t Result =0xB0 | page_num; 
+	SSD1306_command(Result);
+	SSD1306_command(SSD1306_SET_LOWER_COLUMN);
+	SSD1306_command(SSD1306_SET_HIGHER_COLUMN);
+	uint8_t numofbytes = _OLED_WIDTH;
+	for (uint8_t i = 0; i < numofbytes; i++)
+	{
+		SSD1306_data(dataPattern);
+		OLED_DELAY_MS(mydelay);
+	}
+	OLED_I2C_OFF();
 }
 
-void SSD1306::drawChar(int x, int y, char c, uint8_t size, uint8_t color) {
-    // Solo caracteres imprimibles ASCII
-    if (c < 32 || c > 127) {
-        c = '?';
-    }
+//Desc: Draw a bitmap  to the screen
+//Param1: x offset 0-128
+//Param2: y offset 0-64
+//Param3: width 0-128
+//Param4 height 0-64
+//Param5: pointer to bitmap data
+//Param6: Invert color 
+//Note bitmap data must be  horizontally addressed.
+void SSD1306::OLEDBitmap(int16_t x, int16_t y, int16_t w, int16_t h, const uint8_t* data, bool invert)
+{
 
-    int char_index = c - 32;
-    int font_width = FONT_5X8[char_index][0];
-
-    for (int i = 0; i < font_width; i++) {
-        uint8_t line = FONT_5X8[char_index][i + 1];
-        for (int j = 0; j < 8; j++) {
-            if (line & (1 << j)) {
-                if (size == 1) {
-                    drawPixel(x + i, y + j, color);
-                } else {
-                    fillRect(x + i * size, y + j * size, size, size, color);
-                }
-            }
-        }
-    }
+int16_t byteWidth = (w + 7) / 8; 
+uint8_t byte = 0;
+uint8_t color, bgcolor;
+if (invert == false)
+{
+	color = WHITE;
+	bgcolor = BLACK;
+}else
+{
+	color = BLACK;
+	bgcolor = WHITE;
 }
 
-void SSD1306::drawText(int x, int y, const char* text, uint8_t size, uint8_t color) {
-    int cursor_x = x;
-    while (*text) {
-        drawChar(cursor_x, y, *text, size, color);
-        cursor_x += (FONT_5X8[*text - 32][0] + 1) * size;
-        text++;
-    }
+for (int16_t j = 0; j < h; j++, y++) 
+{
+	for (int16_t i = 0; i < w; i++) 
+	{
+		if (i & 7)
+			byte <<= 1;
+		else
+			byte = data[j * byteWidth + i / 8];
+			
+		drawPixel(x + i, y, (byte & 0x80) ? color : bgcolor );
+	}
 }
 
-void SSD1306::sendCommand(uint8_t cmd) {
-    uint8_t buf[2] = {SSD1306_CMD, cmd};
-    bcm2835_i2c_write(buf, 2);
 }
 
-void SSD1306::sendData(const uint8_t* data, uint16_t len) {
-    // El SSD1306 necesita el prefijo 0x40 para datos
-    // Enviamos en chunks para evitar problemas con el buffer I2C
-    uint8_t temp[33]; // 1 byte prefijo + 32 bytes datos
-    temp[0] = SSD1306_DATA;
+// Desc Writes a byte to I2C address,command or data, used internally
+// In the event of an error will loop 3 times each time.
+// Usa la capa SSD1306_I2C (ioctl sobre /dev/i2c-N) en lugar de bcm2835.
+void SSD1306::I2C_Write_Byte(uint8_t value, uint8_t Cmd)
+{
+	uint8_t attemptI2Cwrite = 0;
+	bool ok = false;
 
-    uint16_t sent = 0;
-    while (sent < len) {
-        uint16_t chunk = (len - sent > 32) ? 32 : (len - sent);
-        memcpy(&temp[1], &data[sent], chunk);
-        bcm2835_i2c_write(temp, chunk + 1);
-        sent += chunk;
-    }
+	if (_I2C_fd < 0) {
+		printf("Error I2C: No hay adaptador I2C abierto\n");
+		return;
+	}
+
+	ok = SSD1306LinuxI2C::i2c_write_byte(_I2C_fd, value, Cmd);
+
+	while (!ok)
+	{ // failure to write I2C byte 
+		attemptI2Cwrite ++;
+		printf("Error I2C: Cannot Write byte :: %u\n", attemptI2Cwrite);
+		printf("I2C Error: NACK\n");
+		ok = SSD1306LinuxI2C::i2c_write_byte(_I2C_fd, value, Cmd);
+		OLED_DELAY_MS(100); //mS
+		if (attemptI2Cwrite >= 3) break;
+	}
 }
+
+//Desc: updates the buffer i.e. writes it to the screen
+void SSD1306::OLEDupdate()
+{
+	uint8_t x = 0; uint8_t y = 0; uint8_t w = this->bufferWidth; uint8_t h = this->bufferHeight;
+	OLEDBuffer( x,  y,  w,  h, (uint8_t*) this->buffer);
+}
+
+//Desc: clears the buffer memory i.e. does NOT write to the screen
+void SSD1306::OLEDclearBuffer()
+{
+
+	memset( this->buffer, 0x00, (this->bufferWidth * (this->bufferHeight /8))  );
+
+}
+
+//Desc: Draw a bitmap to the screen
+//Param1: x offset 0-128
+//Param2: y offset 0-64
+//Param3: width 0-128
+//Param4 height 0-64
+//Param5 the buffer data
+//Note: Called by OLEDupdate
+void SSD1306::OLEDBuffer(int16_t x, int16_t y, uint8_t w, uint8_t h, uint8_t* data)
+{
+	OLED_I2C_ON();
+	uint8_t tx, ty;
+	uint16_t offset = 0;
+		
+	SSD1306_command( SSD1306_SET_COLUMN_ADDR );
+	SSD1306_command(0);   // Column start address (0 = reset)
+	SSD1306_command( _OLED_WIDTH-1 ); // Column end address (127 = reset)
+
+	SSD1306_command( SSD1306_SET_PAGE_ADDR );
+	SSD1306_command(0); // Page start address (0 = reset)
+	
+	switch (_OLED_HEIGHT)
+	{
+		case 64: SSD1306_command(7); break;
+		case 32: SSD1306_command(3); break;
+		case 16: SSD1306_command(1); break;
+	}
+	
+	for (ty = 0; ty < h; ty = ty + 8)
+		{
+		if (y + ty < 0 || y + ty >= _OLED_HEIGHT) {continue;}
+		for (tx = 0; tx < w; tx++)
+		{
+
+			if (x + tx < 0 || x + tx >= _OLED_WIDTH) {continue;}
+			offset = (w * (ty /8)) + tx;
+			SSD1306_data(data[offset++]);
+		}
+	}
+	OLED_I2C_OFF();
+
+}
+
+// Desc: Draws a Pixel to the screen overides the gfx lib if defined
+// Passed x and y co-ords and colour of pixel.
+void SSD1306::drawPixel(int16_t x, int16_t y, uint8_t color)
+{
+
+	if ((x < 0) || (x >= this->bufferWidth) || (y < 0) || (y >= this->bufferHeight)) {
+	return;
+	}
+	int16_t temp;
+	switch (rotation) {
+	case 1:
+		temp = x;
+		x = WIDTH - 1 - y;
+		y = temp;
+	break;
+	case 2:
+		x = WIDTH - 1 - x;
+		y = HEIGHT - 1 - y;
+	break;
+	case 3:
+		temp = x;
+		x = y;
+		y = HEIGHT - 1 - temp;
+	break;
+	}
+		uint16_t tc = (bufferWidth * (y /8)) + x;
+		switch (color)
+		{
+			case WHITE:  this->buffer[tc] |= (1 << (y & 7)); break;
+			case BLACK:  this->buffer[tc] &= ~(1 << (y & 7)); break;
+			case INVERSE: this->buffer[tc] ^= (1 << (y & 7)); break;
+		}
+}
+
+
+void SSD1306::OLED_StartScrollRight(uint8_t start, uint8_t stop) 
+{
+	OLED_I2C_ON();
+	SSD1306_command(SSD1306_RIGHT_HORIZONTAL_SCROLL);
+	SSD1306_command(0X00);
+	SSD1306_command(start);  // start page
+	SSD1306_command(0X00);
+	SSD1306_command(stop);   // end page
+	SSD1306_command(0X00);
+	SSD1306_command(0XFF);
+	SSD1306_command(SSD1306_ACTIVATE_SCROLL);
+	OLED_I2C_OFF();
+}
+
+void SSD1306::OLED_StartScrollLeft(uint8_t start, uint8_t stop) 
+{
+	OLED_I2C_ON();
+	SSD1306_command(SSD1306_LEFT_HORIZONTAL_SCROLL);
+	SSD1306_command(0X00);
+	SSD1306_command(start);
+	SSD1306_command(0X00);
+	SSD1306_command(stop);
+	SSD1306_command(0X00);
+	SSD1306_command(0XFF);
+	SSD1306_command(SSD1306_ACTIVATE_SCROLL);
+	OLED_I2C_OFF();
+}
+
+void SSD1306::OLED_StartScrollDiagRight(uint8_t start, uint8_t stop) 
+{
+	OLED_I2C_ON();
+	SSD1306_command(SSD1306_SET_VERTICAL_SCROLL_AREA);
+	SSD1306_command(0X00);
+	SSD1306_command(_OLED_HEIGHT);
+	SSD1306_command(SSD1306_VERTICAL_AND_RIGHT_HORIZONTAL_SCROLL);
+	SSD1306_command(0X00);
+	SSD1306_command(start);
+	SSD1306_command(0X00);
+	SSD1306_command(stop);
+	SSD1306_command(0X01);
+	SSD1306_command(SSD1306_ACTIVATE_SCROLL);
+	OLED_I2C_OFF();
+}
+
+void SSD1306::OLED_StartScrollDiagLeft(uint8_t start, uint8_t stop) 
+{
+	OLED_I2C_ON();
+	SSD1306_command(SSD1306_SET_VERTICAL_SCROLL_AREA);
+	SSD1306_command(0X00);
+	SSD1306_command(_OLED_HEIGHT);
+	SSD1306_command(SSD1306_VERTICAL_AND_LEFT_HORIZONTAL_SCROLL);
+	SSD1306_command(0X00);
+	SSD1306_command(start);
+	SSD1306_command(0X00);
+	SSD1306_command(stop);
+	SSD1306_command(0X01);
+	SSD1306_command(SSD1306_ACTIVATE_SCROLL);
+	OLED_I2C_OFF();
+}
+
+void SSD1306::OLED_StopScroll(void) 
+{
+	OLED_I2C_ON();
+	SSD1306_command(SSD1306_DEACTIVATE_SCROLL);
+	OLED_I2C_OFF();
+}
+
+
+// ********************  EOF  *************

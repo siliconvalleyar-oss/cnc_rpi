@@ -1,153 +1,212 @@
-/**
- * @file SSD1306_OLED_Print.cpp
- * @brief Implementación de la capa de impresión para OLED.
+/*
+ Print.cpp - Base class that provides print() and println()
+ Copyright (c) 2008 David A. Mellis.  All right reserved.
+ 
+ This library is free software; you can redistribute it and/or
+ modify it under the terms of the GNU Lesser General Public
+ License as published by the Free Software Foundation; either
+ version 2.1 of the License, or (at your option) any later version.
+ 
+ This library is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ Lesser General Public License for more details.
+ 
+ You should have received a copy of the GNU Lesser General Public
+ License along with this library; if not, write to the Free Software
+ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+ 
+ Modified 23 November 2006 by David A. Mellis
+ Modified 03 August 2015 by Chuck Todd
  */
 
-#include "oled/SSD1306_OLED_Print.hpp"
-#include "oled/SSD1306_OLED.hpp"
-#include <cstdarg>
-#include <cstring>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include "SSD1306_OLED_Print.hpp"
 
-// Instancia global del display para las funciones de impresión
-static SSD1306* print_display = nullptr;
+// Public Methods //////////////////////////
 
-/**
- * @brief Establece la instancia global del display para impresión.
- * @param disp Puntero al display SSD1306.
- */
-void setPrintDisplay(SSD1306* disp) {
-    print_display = disp;
+/* default implementation: may be overridden */
+size_t Print::write(const uint8_t *buffer, size_t size)
+{
+  size_t n = 0;
+  while (size--) {
+    if (write(*buffer++)) n++;
+    else break;
+  }
+  return n;
 }
 
-// ============================================================================
-// Implementación de OLED_Print
-// ============================================================================
-
-OLED_Print::OLED_Print()
-    : buffer_(nullptr)
-    , buffer_size_(0)
-    , length_(0) {
+size_t Print::print(const char str[])
+{
+  return write(str);
 }
 
-void OLED_Print::init(uint16_t buffer_size) {
-    if (buffer_) {
-        delete[] buffer_;
+size_t Print::print(char c)
+{
+  return write(c);
+}
+
+
+size_t Print::print(int n, int base)
+{
+  return print((long) n, base);
+}
+
+size_t Print::print(unsigned int n, int base)
+{
+  return print((unsigned long) n, base);
+}
+
+size_t Print::print(long n, int base)
+{
+  if (base == 0) {
+    return write(n);
+  } else if (base == 10) {
+    if (n < 0) {
+      int t = print('-');
+      n = -n;
+      return printNumber(n, 10) + t;
     }
-    buffer_size_ = buffer_size;
-    buffer_ = new char[buffer_size_];
-    clear();
+    return printNumber(n, 10);
+  } else {
+    return printNumber(n, base);
+  }
 }
 
-uint16_t OLED_Print::write(char c) {
-    if (length_ >= buffer_size_ - 1) {
-        return 0;
-    }
-    buffer_[length_++] = c;
-    buffer_[length_] = '\0';
-    return 1;
+size_t Print::print(unsigned long n, int base)
+{
+  if (base == 0) return write(n);
+  else return printNumber(n, base);
 }
 
-uint16_t OLED_Print::write(const char* str) {
-    if (!str) return 0;
-
-    uint16_t written = 0;
-    while (*str && length_ < buffer_size_ - 1) {
-        buffer_[length_++] = *str++;
-        written++;
-    }
-    buffer_[length_] = '\0';
-    return written;
+size_t Print::print(double n, int digits)
+{
+  return printFloat(n, digits);
 }
 
-uint16_t OLED_Print::write(const uint8_t* data, uint16_t len) {
-    if (!data) return 0;
-
-    uint16_t written = 0;
-    for (uint16_t i = 0; i < len && length_ < buffer_size_ - 1; i++) {
-        buffer_[length_++] = static_cast<char>(data[i]);
-        written++;
-    }
-    buffer_[length_] = '\0';
-    return written;
+size_t Print::println(void)
+{
+  return write("\r\n");
 }
 
-uint16_t OLED_Print::printf(const char* format, ...) {
-    if (!format || !buffer_) return 0;
 
-    va_list args;
-    va_start(args, format);
-
-    uint16_t available = buffer_size_ - length_;
-    int result = vsnprintf(buffer_ + length_, available, format, args);
-
-    va_end(args);
-
-    if (result < 0) return 0;
-    if (static_cast<uint16_t>(result) >= available) {
-        length_ = buffer_size_ - 1;
-        return available - 1;
-    }
-
-    length_ += result;
-    return result;
+size_t Print::println(const char c[])
+{
+  size_t n = print(c);
+  n += println();
+  return n;
 }
 
-void OLED_Print::clear() {
-    if (buffer_) {
-        buffer_[0] = '\0';
-    }
-    length_ = 0;
+size_t Print::println(char c)
+{
+  size_t n = print(c);
+  n += println();
+  return n;
 }
 
-// ============================================================================
-// Funciones de utilidad
-// ============================================================================
 
-void printValue(const char* label, float value, int x, int y) {
-    if (!print_display) return;
-
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%s: %.2f", label, value);
-    print_display->drawText(x, y, buf, 1, 1);
+size_t Print::println(int num, int base)
+{
+  size_t n = print(num, base);
+  n += println();
+  return n;
 }
 
-void printProgressBar(int x, int y, int width, int height, uint8_t percentage) {
-    if (!print_display) return;
-
-    // Limitar porcentaje
-    if (percentage > 100) percentage = 100;
-
-    // Dibujar borde
-    print_display->drawRect(x, y, width, height, 1);
-
-    // Calcular ancho de relleno
-    int fill_width = (width - 2) * percentage / 100;
-    if (fill_width > 0) {
-        print_display->fillRect(x + 1, y + 1, fill_width, height - 2, 1);
-    }
+size_t Print::println(unsigned int num, int base)
+{
+  size_t n = print(num, base);
+  n += println();
+  return n;
 }
 
-void printMenu(const char* title, const char** items, int num_items, int selected) {
-    if (!print_display) return;
+size_t Print::println(long num, int base)
+{
+  size_t n = print(num, base);
+  n += println();
+  return n;
+}
 
-    print_display->clearDisplay();
+size_t Print::println(unsigned long num, int base)
+{
+  size_t n = print(num, base);
+  n += println();
+  return n;
+}
 
-    // Título
-    print_display->drawText(0, 0, title, 1, 1);
-    print_display->drawLine(0, 10, 127, 10, 1);
+size_t Print::println(double num, int digits)
+{
+  size_t n = print(num, digits);
+  n += println();
+  return n;
+}
 
-    // Items del menú
-    for (int i = 0; i < num_items && i < 5; i++) {
-        int y = 14 + i * 10;
-        if (i == selected) {
-            // Resaltar selección
-            print_display->fillRect(0, y - 1, 128, 10, 1);
-            print_display->drawText(4, y, ">", 1, 0);
-            print_display->drawText(12, y, items[i], 1, 0);
-        } else {
-            print_display->drawText(12, y, items[i], 1, 1);
-        }
-    }
 
-    print_display->display();
+// Private Methods /////////////////////////////////////////////////////////////
+
+size_t Print::printNumber(unsigned long n, uint8_t base)
+{
+  char buf[8 * sizeof(long) + 1]; // Assumes 8-bit chars plus zero byte.
+  char *str = &buf[sizeof(buf) - 1];
+
+  *str = '\0';
+
+  // prevent crash if called with base == 1
+  if (base < 2) base = 10;
+
+  do {
+    char c = n % base;
+    n /= base;
+
+    *--str = c < 10 ? c + '0' : c + 'A' - 10;
+  } while(n);
+
+  return write(str);
+}
+
+size_t Print::printFloat(double number, uint8_t digits) 
+{ 
+  size_t n = 0;
+  
+  if (isnan(number)) return print("nan");
+  if (isinf(number)) return print("inf");
+  if (number > 4294967040.0) return print ("ovf");  // constant determined empirically
+  if (number <-4294967040.0) return print ("ovf");  // constant determined empirically
+  
+  // Handle negative numbers
+  if (number < 0.0)
+  {
+     n += print('-');
+     number = -number;
+  }
+
+  // Round correctly so that print(1.999, 2) prints as "2.00"
+  double rounding = 0.5;
+  for (uint8_t i=0; i<digits; ++i)
+    rounding /= 10.0;
+  
+  number += rounding;
+
+  // Extract the integer part of the number and print it
+  unsigned long int_part = (unsigned long)number;
+  double remainder = number - (double)int_part;
+  n += print(int_part);
+
+  // Print the decimal point, but only if there are digits beyond
+  if (digits > 0) {
+    n += print('.'); 
+  }
+
+  // Extract digits from the remainder one at a time
+  while (digits-- > 0)
+  {
+    remainder *= 10.0;
+    unsigned int toPrint = (unsigned int)(remainder);
+    n += print(toPrint);
+    remainder -= toPrint; 
+  } 
+  
+  return n;
 }

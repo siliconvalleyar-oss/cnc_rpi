@@ -1,121 +1,89 @@
-/**
- * @file SSD1306_OLED_graphics.hpp
- * @brief Funciones gráficas avanzadas para la pantalla OLED.
- *
- * Provee funciones para dibujar formas geométricas, círculos, bitmaps
- * y otras primitivas gráficas.
- */
+/*
+* Project Name: SSD1306_OLED_RPI
+* File: SSD1306_OLED_graphics.h
+* Description: header file for the custom graphics functions
+* Author: Gavin Lyons.
+* URL: https://github.com/gavinlyonsrepo/SSD1306_OLED_RPI
+*/
 
-#ifndef SSD1306_OLED_GRAPHICS_HPP
-#define SSD1306_OLED_GRAPHICS_HPP
+#ifndef _SSD1306_OLED_GRAPHICS_H
+#define _SSD1306_OLED_GRAPHICS_H
 
-#include <cstdint>
+#include <stdio.h>
+#include <stdint.h>
+#include <cmath> // for "abs"
+#include "SSD1306_OLED_Print.hpp"
+#include "SSD1306_OLED_font.hpp"
 
-/**
- * @brief Dibuja un círculo usando el algoritmo de punto medio.
- * @param x0 Centro X.
- * @param y0 Centro Y.
- * @param radius Radio del círculo.
- * @param color Color (1 = encendido, 0 = apagado).
- */
-void drawCircle(int x0, int y0, int radius, uint8_t color);
+#define swap(a, b) { int16_t t = a; a = b; b = t; }
 
-/**
- * @brief Dibuja un círculo relleno.
- * @param x0 Centro X.
- * @param y0 Centro Y.
- * @param radius Radio del círculo.
- * @param color Color de relleno.
- */
-void fillCircle(int x0, int y0, int radius, uint8_t color);
+class SSD1306_graphics : public Print{
 
-/**
- * @brief Dibuja un triángulo.
- * @param x0 Primer vértice X.
- * @param y0 Primer vértice Y.
- * @param x1 Segundo vértice X.
- * @param y1 Segundo vértice Y.
- * @param x2 Tercer vértice X.
- * @param y2 Tercer vértice Y.
- * @param color Color del borde.
- */
-void drawTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t color);
+ public:
 
-/**
- * @brief Dibuja un triángulo relleno.
- * @param x0 Primer vértice X.
- * @param y0 Primer vértice Y.
- * @param x1 Segundo vértice X.
- * @param y1 Segundo vértice Y.
- * @param x2 Tercer vértice X.
- * @param y2 Tercer vértice Y.
- * @param color Color de relleno.
- */
-void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t color);
+  SSD1306_graphics(int16_t w, int16_t h); // Constructor
 
-/**
- * @brief Dibuja un bitmap monocromático.
- * @param x Posición X.
- * @param y Posición Y.
- * @param bitmap Puntero a los datos del bitmap.
- * @param width Ancho del bitmap en píxeles.
- * @param height Alto del bitmap en píxeles.
- * @param color Color para los píxeles encendidos.
- */
-void drawBitmap(int x, int y, const uint8_t* bitmap, int width, int height, uint8_t color);
+  // This is defined by the subclass:
+  virtual void drawPixel(int16_t x, int16_t y, uint8_t color) = 0;
 
-/**
- * @brief Dibuja una línea con un grosor específico.
- * @param x0 Punto inicial X.
- * @param y0 Punto inicial Y.
- * @param x1 Punto final X.
- * @param y1 Punto final Y.
- * @param thickness Grosor de la línea.
- * @param color Color de la línea.
- */
-void drawThickLine(int x0, int y0, int x1, int y1, int thickness, uint8_t color);
+  virtual void
+	drawLine(int16_t x0, int16_t y0, int16_t x1, int16_t y1, uint8_t color),
+	drawFastVLine(int16_t x, int16_t y, int16_t h, uint8_t color),
+	drawFastHLine(int16_t x, int16_t y, int16_t w, uint8_t color),
+	drawRect(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t color),
+	fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t color),
+	fillScreen(uint8_t color);
 
-/**
- * @brief Dibuja un rectángulo con esquinas redondeadas.
- * @param x Esquina superior izquierda X.
- * @param y Esquina superior izquierda Y.
- * @param w Ancho.
- * @param h Alto.
- * @param radius Radio de las esquinas.
- * @param color Color del borde.
- */
-void drawRoundRect(int x, int y, int w, int h, int radius, uint8_t color);
+  void
+	drawCircle(int16_t x0, int16_t y0, int16_t r, uint8_t color),
+	drawCircleHelper(int16_t x0, int16_t y0, int16_t r, uint8_t cornername,
+	  uint8_t color),
+	fillCircle(int16_t x0, int16_t y0, int16_t r, uint8_t color),
+	fillCircleHelper(int16_t x0, int16_t y0, int16_t r, uint8_t cornername,
+	  int16_t delta, uint8_t color),
+	drawTriangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
+	  int16_t x2, int16_t y2, uint8_t color),
+	fillTriangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
+	  int16_t x2, int16_t y2, uint8_t color),
+	drawRoundRect(int16_t x0, int16_t y0, int16_t w, int16_t h,
+	  int16_t radius, uint8_t color),
+	fillRoundRect(int16_t x0, int16_t y0, int16_t w, int16_t h,
+	  int16_t radius, uint8_t color),
+	drawChar(int16_t x, int16_t y, unsigned char c, uint8_t color,
+	  uint8_t bg, uint8_t size),
+	setCursor(int16_t x, int16_t y),
+	setTextColor(uint8_t c),
+	setTextColor(uint8_t c, uint8_t bg),
+	setTextSize(uint8_t s),
+	setTextWrap(bool w),
+	setFontNum(OLEDFontType_e FontNumber),
+	setRotation(uint8_t r);
+	
+	virtual size_t write(uint8_t);
 
-/**
- * @brief Dibuja un rectángulo relleno con esquinas redondeadas.
- * @param x Esquina superior izquierda X.
- * @param y Esquina superior izquierda Y.
- * @param w Ancho.
- * @param h Alto.
- * @param radius Radio de las esquinas.
- * @param color Color de relleno.
- */
-void fillRoundRect(int x, int y, int w, int h, int radius, uint8_t color);
+	void drawCharNumFont(uint8_t x, uint8_t y, uint8_t c, uint8_t color ,uint8_t bg);
+	void drawTextNumFont(uint8_t x, uint8_t y, char *pText, uint8_t color, uint8_t bg);
+	void drawText(uint8_t x, uint8_t y, char *pText, uint8_t color, uint8_t bg, uint8_t size);
+	
+	int16_t height(void) const;
+	int16_t width(void) const;
+	uint8_t getRotation(void) const;
 
-/**
- * @brief Scroll horizontal del contenido del display.
- * @param start_page Página inicial.
- * @param end_page Página final.
- * @param scroll true = derecha, false = izquierda.
- */
-void scrollHorizontal(uint8_t start_page, uint8_t end_page, bool scroll);
+ protected:
+  const int16_t
+	WIDTH, HEIGHT;   // This is the 'raw' display w/h - never changes
+  int16_t
+	_width, _height, // Display w/h as modified by current rotation
+	cursor_x, cursor_y;
+	 uint8_t
+	textcolor, textbgcolor;
+	uint8_t textsize;
+	uint8_t rotation;
+	bool wrap; // If set, 'wrap' text at right edge of display
+	uint8_t _FontNumber = 1;
+	uint8_t _CurrentFontWidth = 5;
+	uint8_t _CurrentFontoffset = 0;
+	uint8_t _CurrentFontheight = 8;
+};
 
-/**
- * @brief Inicia scroll continuo.
- * @param start_page Página inicial.
- * @param end_page Página final.
- * @param speed Velocidad (0-7).
- */
-void startScroll(uint8_t start_page, uint8_t end_page, uint8_t speed);
-
-/**
- * @brief Detiene el scroll.
- */
-void stopScroll();
-
-#endif // SSD1306_OLED_GRAPHICS_HPP
+#endif 

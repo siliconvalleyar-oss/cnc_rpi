@@ -1,0 +1,448 @@
+;=========================================
+; GCODE FOR PCB DRILLING HOLES
+;=========================================
+;
+; Machine: Arduino Mega 2560 + Poloru Drivers
+; Units: mm (G21)
+; Positioning: Absolute (G90)
+;
+; Tool setup:
+;   Drill bits: 0.4mm, 0.508mm, 0.8mm, 1.0mm, 1.1mm
+;
+G90                              ; Absolute positioning
+G21                              ; Set units to mm
+M3 S1000             ; Spindle on
+G0 Z5                            ; Retract bit
+
+; Coordinate system: Drill file mapped to CNC
+;
+
+;=== DRILLING HOLES ===
+; Drilling with tool T1 dia 0.400mm
+T0.4                            ; Select tool 1
+M6 T0.4                          ; Tool change
+G0 X134.823 Y135.327       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X134.823 Y142.951       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.767 Y96.351       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.767 Y101.245       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X144.678 Y144.807       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X145.009 Y155.697       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X158.572 Y107.191       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X158.623 Y102.924       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+; Drilling with tool T2 dia 0.508mm
+T0.508                            ; Select tool 2
+M6 T0.508                          ; Tool change
+G0 X118.643 Y110.832       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X122.707 Y110.889       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X136.119 Y143.378       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X136.144 Y135.412       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X141.834 Y96.351       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X141.884 Y101.245       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X143.307 Y155.697       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X143.332 Y144.807       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X157.734 Y101.928       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X157.759 Y107.823       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+; Drilling with tool T3 dia 0.800mm
+T0.8                            ; Select tool 3
+M6 T0.8                          ; Tool change
+G0 X140.623 Y107.823       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y110.668       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y113.513       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y116.358       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y119.202       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y122.047       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y124.892       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y127.737       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y130.582       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y133.427       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y136.272       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y139.117       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y141.962       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X140.623 Y144.807       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y107.823       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y110.668       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y113.513       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y116.358       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y119.202       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y122.047       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y124.892       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y127.737       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y130.582       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y133.427       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y136.272       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y139.117       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y141.962       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X155.863 Y144.807       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+; Drilling with tool T4 dia 1.000mm
+T1.0                            ; Select tool 4
+M6 T1.0                          ; Tool change
+G0 X100.609 Y105.028       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y107.873       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y110.718       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y113.563       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y116.408       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y119.253       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y122.098       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y124.943       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y127.788       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y130.633       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y133.478       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y136.322       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y139.167       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y142.012       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y144.857       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y147.702       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y150.547       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y153.392       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y156.237       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X100.609 Y159.082       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X102.692 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y105.028       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y107.873       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y110.718       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y113.563       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y116.408       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y119.253       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y122.098       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y124.943       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y127.788       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y130.633       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y133.478       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y136.322       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y139.167       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y142.012       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y144.857       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y147.702       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y150.547       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y153.392       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y156.237       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X103.149 Y159.082       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X105.232 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X107.772 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X110.312 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y100.761       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y103.606       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y106.451       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y109.296       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y112.141       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y114.985       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y117.830       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y120.675       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y123.520       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X111.684 Y126.365       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X112.852 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X115.392 Y94.559       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y132.254       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y135.099       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y137.944       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y140.789       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y143.634       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y146.479       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y149.324       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y152.169       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y155.014       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X116.637 Y157.859       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y100.761       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y103.606       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y106.451       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y109.296       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y112.141       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y114.985       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y117.830       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y120.675       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y123.520       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X124.384 Y126.365       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y132.254       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y135.099       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y137.944       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y140.789       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y143.634       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y146.479       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y149.324       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y152.169       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y155.014       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X129.337 Y157.859       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+; Drilling with tool T5 dia 1.100mm
+T1.1                            ; Select tool 5
+M6 T1.1                          ; Tool change
+G0 X145.085 Y97.319       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X147.625 Y97.319       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+G0 X150.165 Y97.319       ; Move to hole position
+G1 Z-2.0 F30  ; Drill down
+G0 Z5                                    ; Retract
+M5 S0                                ; Spindle off
+
+;=========================================
+; End of G-code file
+;=========================================
+M5 S0                              ; Spindle off
+G0 X0 Y0                           ; Return to origin
+M30                                ; Program end

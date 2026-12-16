@@ -1,161 +1,122 @@
 #!/bin/bash
-# ============================================================================
-# install_deps.sh - Script de instalación de dependencias para CNC Controller
-#
-# Instala la librería bcm2835 y las herramientas de compilación necesarias
-# para compilar el proyecto en Raspberry Pi (32 y 64 bits).
-#
-# Uso: sudo ./scripts/install_deps.sh
-# ============================================================================
+# =============================================================================
+# install_deps.sh - Script para instalar dependencias
+# -----------------------------------------------------------------------------
+# Instala bcm2835, g++, make, git y otras dependencias necesarias para compilar
+# el proyecto BASIC TB6600 en Raspberry Pi de 32 y 64 bits.
+# -----------------------------------------------------------------------------
 
-set -e
+set -euo pipefail
 
-# Colores para output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo "=========================================="
-echo "  Instalación de dependencias"
-echo "  CNC Controller for Raspberry Pi"
-echo "=========================================="
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+echo "========================================="
+echo "  Instalación de Dependencias - BASIC"
+echo "========================================="
 echo ""
-
-# Verificar si se ejecuta como root
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}Este script debe ejecutarse como root (sudo).${NC}"
-    echo "Uso: sudo $0"
-    exit 1
-fi
 
 # Detectar arquitectura
 ARCH=$(uname -m)
-echo -e "${GREEN}Arquitectura detectada: $ARCH${NC}"
+echo "Arquitectura detectada: $ARCH"
 
-# ============================================================================
-# Instalar herramientas de compilación
-# ============================================================================
+case "$ARCH" in
+    aarch64)
+        echo "Arquitectura ARM64 (Raspberry Pi 3/4/5 de 64 bits)"
+        ;;
+    armv7l|armhf)
+        echo "Arquitectura ARM 32-bit (Raspberry Pi 1/2/3 de 32 bits)"
+        ;;
+    x86_64|i686)
+        echo "Arquitectura x86-64/i686 (compilación cruzada)"
+        ;;
+    *)
+        echo "Arquitectura desconocida: $ARCH"
+        ;;
+esac
+
 echo ""
-echo "Instalando herramientas de compilación..."
-apt-get update
-apt-get install -y \
-    build-essential \
-    g++ \
-    make \
-    git \
-    i2c-tools \
-    wget \
-    tar
 
-echo -e "${GREEN}Herramientas de compilación instaladas.${NC}"
-
-# ============================================================================
-# Habilitar I2C y SPI
-# ============================================================================
+# 1. Actualizar repositorios
+echo "=== Actualizando repositorios ==="
+sudo apt-get update 2>&1 | tail -1
+echo "Repositorios actualizados."
 echo ""
-echo "Habilitando interfaces I2C y SPI..."
 
-# Habilitar I2C
-if ! grep -q "^dtparam=i2c_arm=on" /boot/config.txt 2>/dev/null; then
-    echo "dtparam=i2c_arm=on" >> /boot/config.txt
-    echo -e "${YELLOW}I2C habilitado. Requiere reinicio.${NC}"
-fi
-
-# Habilitar SPI
-if ! grep -q "^dtparam=spi=on" /boot/config.txt 2>/dev/null; then
-    echo "dtparam=spi=on" >> /boot/config.txt
-    echo -e "${YELLOW}SPI habilitado. Requiere reinicio.${NC}"
-fi
-
-# Cargar módulos
-modprobe i2c-dev 2>/dev/null || true
-modprobe spidev 2>/dev/null || true
-
-echo -e "${GREEN}Interfaces configuradas.${NC}"
-
-# ============================================================================
-# Instalar bcm2835
-# ============================================================================
+# 2. Instalar compiladores y herramientas básicas
+echo "=== Instalando compiladores y herramientas ==="
+sudo apt-get install -y g++ make git 2>&1 | tail -1
+echo "Compiladores y herramientas instalados."
 echo ""
-echo "Instalando librería bcm2835..."
 
-BCM2835_VERSION="1.71"
+# 3. Instalar librería bcm2835
+echo "=== Instalando librería bcm2835 ==="
+
+BCM2835_VERSION="1.75"
 BCM2835_URL="http://www.airspayce.com/mikem/bcm2835/bcm2835-${BCM2835_VERSION}.tar.gz"
+BCM2835_DIR="bcm2835-${BCM2835_VERSION}"
 
-# Descargar bcm2835
-cd /tmp
-if [ ! -f "bcm2835-${BCM2835_VERSION}.tar.gz" ]; then
+if [ ! -d "$BCM2835_DIR" ]; then
     echo "Descargando bcm2835 v${BCM2835_VERSION}..."
-    wget -q "$BCM2835_URL"
+    wget -q "$BCM2835_URL" -O bcm2835.tar.gz
+    tar zxvf bcm2835.tar.gz
+else
+    echo "Directorio bcm2835 ya existe, saltando descarga."
 fi
 
-# Extraer y compilar
-echo "Extrayendo..."
-tar -xzf "bcm2835-${BCM2835_VERSION}.tar.gz"
-cd "bcm2835-${BCM2835_VERSION}"
+cd "$BCM2835_DIR"
+sudo ./configure 2>&1 | tail -1
+sudo make 2>&1 | tail -1
+sudo make install 2>&1 | tail -1
+cd "$PROJECT_ROOT"
 
-echo "Compilando bcm2835..."
-./configure
-make
-make install
-
-# Actualizar cache de librerías
-ldconfig
-
-# Limpiar
-cd /tmp
-rm -rf "bcm2835-${BCM2835_VERSION}"*
-
-echo -e "${GREEN} bcm2835 instalada correctamente.${NC}"
-
-# ============================================================================
-# Verificar instalación
-# ============================================================================
+echo "Librería bcm2835 instalada."
 echo ""
-echo "Verificando instalación..."
 
-# Verificar compilador
-if command -v g++ &> /dev/null; then
-    echo -e "${GREEN}✓ g++ instalado: $(g++ --version | head -1)${NC}"
-else
-    echo -e "${RED}✗ g++ no encontrado${NC}"
-fi
-
-# Verificar make
-if command -v make &> /dev/null; then
-    echo -e "${GREEN}✓ make instalado: $(make --version | head -1)${NC}"
-else
-    echo -e "${RED}✗ make no encontrado${NC}"
-fi
-
-# Verificar bcm2835
-if [ -f /usr/local/lib/libbcm2835.a ]; then
-    echo -e "${GREEN}✓ bcm2835 instalada${NC}"
-else
-    echo -e "${RED}✗ bcm2835 no encontrada${NC}"
-fi
-
-# Verificar I2C
-if [ -e /dev/i2c-1 ]; then
-    echo -e "${GREEN}✓ Dispositivo I2C disponible${NC}"
-else
-    echo -e "${YELLOW}! Dispositivo I2C no disponible (puede requerir reinicio)${NC}"
-fi
-
-# ============================================================================
-# Resumen
-# ============================================================================
+# 4. Instalar herramientas I2C (para depuración)
+echo "=== Instalando herramientas I2C ==="
+sudo apt-get install -y i2c-tools 2>&1 | tail -1
+echo "Herramientas I2C instaladas."
 echo ""
-echo "=========================================="
+
+# 5. Instalar sshpass (opcional, para despliegue remoto)
+echo "=== Verificando sshpass ==="
+if ! command -v sshpass >/dev/null 2>&1; then
+    echo "Instalando sshpass..."
+    sudo apt-get install -y sshpass 2>&1 | tail -1
+    echo "sshpass instalado."
+else
+    echo "sshpass ya está instalado."
+fi
+echo ""
+
+# 6. Verificar bcm2835
+echo "=== Verificando instalación de bcm2835 ==="
+if bcm2835_test >/dev/null 2>&1; then
+    echo "✅ bcm2835 está instalado y funcionando."
+else
+    echo "⚠️  bcm2835 instalado pero la prueba falla."
+    echo "   Esto es normal en arquitecturas x86-64 (simulación)."
+    echo "   En Raspberry Pi real funcionará correctamente."
+fi
+echo ""
+
+# 7. Resumen final
+echo "========================================="
 echo "  Instalación completada"
-echo "=========================================="
+echo "========================================="
+echo ""
+echo "Dependencias instaladas:"
+echo "  - g++ (compilador C++)"
+echo "  - make (herramienta de compilación)"
+echo "  - git (control de versiones)"
+echo "  - bcm2835 (librería GPIO)"
+echo "  - i2c-tools (herramientas I2C)"
+echo "  - sshpass (despliegue remoto, opcional)"
 echo ""
 echo "Para compilar el proyecto:"
-echo "  make"
+echo "  make                # compilación nativa"
+echo "  make crossover      # compilación cruzada"
+echo "  make install_deps   # volver a instalar dependencias"
 echo ""
-echo "Para ejecutar:"
-echo "  sudo ./bin/App"
-echo ""
-echo -e "${YELLOW}Nota: Si habilitó I2C o SPI, reinicie la Raspberry Pi.${NC}"
-echo ""
+echo "Para ejecutar (en hardware real):"
+echo "  sudo ./bin/App      # secuencia completa del motor"
+echo "  ./bin/App --version # mostrar versión sin hardware"

@@ -1,124 +1,82 @@
-/**
- * @file SSD1306_OLED_Print.hpp
- * @brief Capa de impresión estilo Arduino para la pantalla OLED.
- *
- * Provee una interfaz similar a Print de Arduino para facilitar
- * la escritura de texto y números en el display.
- */
+/*
+  Print.h - Base class that provides print() and println()
+  Copyright (c) 2008 David A. Mellis.  All right reserved.
+  This library is free software; you can redistribute it and/or
+  modify it under the terms of the GNU Lesser General Public
+  License as published by the Free Software Foundation; either
+  version 2.1 of the License, or (at your option) any later version.
+  This library is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+  Lesser General Public License for more details.
+  You should have received a copy of the GNU Lesser General Public
+  License along with this library; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+*/
 
-#ifndef SSD1306_OLED_PRINT_HPP
-#define SSD1306_OLED_PRINT_HPP
+// Based on Arduino built-in print class Dec 2022 Glyons.
+ 
+#ifndef Print_h
+#define Print_h
 
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
+#include <inttypes.h>
+#include <stdio.h> // for size_t
+#include <string.h>
 
-// ============================================================================
-// Clase Print para OLED
-// ============================================================================
 
-/**
- * @class OLED_Print
- * @brief Capa de impresión compatible con interfaz Print.
- *
- * Permite escribir texto formateado usando printf-style o write().
- */
-class OLED_Print {
-public:
-    /**
-     * @brief Constructor.
-     */
-    OLED_Print();
+#define DEC 10
+#define HEX 16
+#define OCT 8
+#ifdef BIN // Prevent warnings if BIN is previously defined in "iotnx4.h" or similar
+#undef BIN
+#endif
+#define BIN 2
 
-    /**
-     * @brief Inicializa la capa de impresión con buffer interno.
-     * @param buffer_size Tamaño del buffer de texto.
-     */
-    void init(uint16_t buffer_size = 128);
+class Print
+{
+  private:
+    int write_error;
+    size_t printNumber(unsigned long, uint8_t);
+    size_t printFloat(double, uint8_t);
+  protected:
+    void setWriteError(int err = 1) { write_error = err; }
+  public:
+    Print() : write_error(0) {}
+  
+    int getWriteError() { return write_error; }
+    void clearWriteError() { setWriteError(0); }
+  
+    virtual size_t write(uint8_t) = 0;
+    size_t write(const char *str) {
+      if (str == NULL) return 0;
+      return write((const uint8_t *)str, strlen(str));
+    }
+    virtual size_t write(const uint8_t *buffer, size_t size);
+    size_t write(const char *buffer, size_t size) {
+      return write((const uint8_t *)buffer, size);
+    }
 
-    /**
-     * @brief Escribe un carácter en el buffer.
-     * @param c Carácter a escribir.
-     * @return Número de bytes escritos (1 si éxito, 0 si error).
-     */
-    uint16_t write(char c);
+    // default to zero, meaning "a single write may block"
+    // should be overriden by subclasses with buffering
+    virtual int availableForWrite() { return 0; }
 
-    /**
-     * @brief Escribe una cadena de texto.
-     * @param str Cadena a escribir.
-     * @return Número de bytes escritos.
-     */
-    uint16_t write(const char* str);
+    size_t print(const char[]);
+    size_t print(char);
+    size_t print(int, int = DEC);
+    size_t print(unsigned int, int = DEC);
+    size_t print(long, int = DEC);
+    size_t print(unsigned long, int = DEC);
+    size_t print(double, int = 2);
 
-    /**
-     * @brief Escribe datos binarios.
-     * @param data Puntero a los datos.
-     * @param len Longitud de los datos.
-     * @return Número de bytes escritos.
-     */
-    uint16_t write(const uint8_t* data, uint16_t len);
+    size_t println(const char[]);
+    size_t println(char);
+    size_t println(int, int = DEC);
+    size_t println(unsigned int, int = DEC);
+    size_t println(long, int = DEC);
+    size_t println(unsigned long, int = DEC);
+    size_t println(double, int = 2);
+    size_t println(void);
 
-    /**
-     * @brief Imprime usando formato printf.
-     * @param format Cadena de formato.
-     * @param ... Argumentos variables.
-     * @return Número de bytes escritos.
-     */
-    uint16_t printf(const char* format, ...);
-
-    /**
-     * @brief Obtiene el contenido del buffer.
-     * @return Puntero al buffer interno.
-     */
-    const char* getBuffer() const { return buffer_; }
-
-    /**
-     * @brief Obtiene la longitud actual del contenido.
-     * @return Longitud en bytes.
-     */
-    uint16_t getLength() const { return length_; }
-
-    /**
-     * @brief Limpia el buffer.
-     */
-    void clear();
-
-private:
-    char* buffer_;
-    uint16_t buffer_size_;
-    uint16_t length_;
 };
 
-// ============================================================================
-// Funciones de utilidad para mostrar datos
-// ============================================================================
-
-/**
- * @brief Muestra un valor numérico con etiqueta en el display.
- * @param label Etiqueta descriptiva.
- * @param value Valor numérico.
- * @param x Posición X.
- * @param y Posición Y.
- */
-void printValue(const char* label, float value, int x, int y);
-
-/**
- * @brief Muestra una barra de progreso.
- * @param x Posición X.
- * @param y Posición Y.
- * @param width Ancho de la barra.
- * @param height Alto de la barra.
- * @param percentage Porcentaje (0-100).
- */
-void printProgressBar(int x, int y, int width, int height, uint8_t percentage);
-
-/**
- * @brief Muestra un menú simple.
- * @param title Título del menú.
- * @param items Array de opciones.
- * @param num_items Número de opciones.
- * @param selected Índice del elemento seleccionado.
- */
-void printMenu(const char* title, const char** items, int num_items, int selected);
-
-#endif // SSD1306_OLED_PRINT_HPP
+#endif

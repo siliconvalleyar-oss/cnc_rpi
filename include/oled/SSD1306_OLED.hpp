@@ -1,196 +1,132 @@
-/**
- * @file SSD1306_OLED.hpp
- * @brief Controlador para pantalla OLED SSD1306 vía I2C.
- *
- * Provee funciones para inicializar, limpiar y mostrar texto/gráficos
- * en pantallas OLED basadas en el chip SSD1306.
- */
+/*
+* Project Name: SSD1306_OLED_RPI
+* Author: Gavin Lyons.
+* URL: https://github.com/gavinlyonsrepo/SSD1306_OLED_RPI
+*/
+  
+#ifndef _SSD1306_OLED_H_
+#define _SSD1306_OLED_H_
 
-#ifndef SSD1306_OLED_HPP
-#define SSD1306_OLED_HPP
+// ************** Library INCLUDES ********
+// Nota: ya no se incluye <bcm2835.h> aquí porque el acceso I2C se realiza
+// mediante ioctl sobre /dev/i2c-N (capa SSD1306_I2C), compatible con todas las
+// Raspberry Pi (incluidas Pi 5 / CM5 con chip RP1).
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
 
-#include <cstdint>
-#include <cstring>
+#include "SSD1306_OLED_graphics.hpp"
+#include "SSD1306_I2C.hpp"
 
-// ============================================================================
-// Comandos SSD1306
-// ============================================================================
+// ********* DEFINES ********
+// ***********  SSD1306 Command Set  ***********
 
-constexpr uint8_t SSD1306_I2C_ADDR = 0x3C;
-constexpr uint8_t SSD1306_CMD = 0x00;
-constexpr uint8_t SSD1306_DATA = 0x40;
+// Fundamental Commands
+#define SSD1306_SET_CONTRAST_CONTROL                    0x81
+#define SSD1306_DISPLAY_ALL_ON_RESUME                   0xA4
+#define SSD1306_DISPLAY_ALL_ON                          0xA5
+#define SSD1306_NORMAL_DISPLAY                          0xA6
+#define SSD1306_INVERT_DISPLAY                          0xA7
+#define SSD1306_DISPLAY_OFF                             0xAE
+#define SSD1306_DISPLAY_ON                              0xAF
+#define SSD1306_NOP                                     0xE3
 
-// Comandos de control
-constexpr uint8_t SSD1306_DISPLAY_OFF = 0xAE;
-constexpr uint8_t SSD1306_DISPLAY_ON = 0xAF;
-constexpr uint8_t SSD1306_SET_DISPLAY_CLOCK = 0xD5;
-constexpr uint8_t SSD1306_SET_MULTIPLEX = 0xA8;
-constexpr uint8_t SSD1306_SET_DISPLAY_OFFSET = 0xD3;
-constexpr uint8_t SSD1306_SET_START_LINE = 0x40;
-constexpr uint8_t SSD1306_CHARGE_PUMP = 0x8D;
-constexpr uint8_t SSD1306_SET_MEMORY_ADDR = 0x20;
-constexpr uint8_t SSD1306_SET_COLUMN_ADDR = 0x21;
-constexpr uint8_t SSD1306_SET_PAGE_ADDR = 0x22;
-constexpr uint8_t SSD1306_SET_SEG_REMAP = 0xA1;
-constexpr uint8_t SSD1306_SET_COM_OUT_DIR = 0xC8;
-constexpr uint8_t SSD1306_SET_COM_PIN_CFG = 0xDA;
-constexpr uint8_t SSD1306_SET_CONTRAST = 0x81;
-constexpr uint8_t SSD1306_SET_PRECHARGE = 0xD9;
-constexpr uint8_t SSD1306_SET_VCOM_DETECT = 0xDB;
-constexpr uint8_t SSD1306_DISPLAY_ALL_ON_RESUME = 0xA4;
-constexpr uint8_t SSD1306_NORMAL_DISPLAY = 0xA6;
-constexpr uint8_t SSD1306_COLUMN_0 = 0x00;
-constexpr uint8_t SSD1306_COLUMN_127 = 0x7F;
+// Scrolling Commands
+#define SSD1306_RIGHT_HORIZONTAL_SCROLL                 0x26
+#define SSD1306_LEFT_HORIZONTAL_SCROLL                  0x27
+#define SSD1306_VERTICAL_AND_RIGHT_HORIZONTAL_SCROLL    0x29
+#define SSD1306_VERTICAL_AND_LEFT_HORIZONTAL_SCROLL     0x2A
+#define SSD1306_DEACTIVATE_SCROLL                       0x2E
+#define SSD1306_ACTIVATE_SCROLL                         0x2F
+#define SSD1306_SET_VERTICAL_SCROLL_AREA                0xA3
 
-// ============================================================================
-// Clase SSD1306
-// ============================================================================
+// Addressing Setting Commands
+#define SSD1306_SET_LOWER_COLUMN                        0x00
+#define SSD1306_SET_HIGHER_COLUMN                       0x10
+#define SSD1306_MEMORY_ADDR_MODE                        0x20
+#define SSD1306_SET_COLUMN_ADDR                         0x21
+#define SSD1306_SET_PAGE_ADDR                           0x22
 
-/**
- * @class SSD1306
- * @brief Controlador para pantallas OLED SSD1306.
- *
- * Gestiona la comunicación I2C con el display y provee métodos para
- * dibujar píxeles, texto y formas geométricas básicas.
- */
-class SSD1306 {
-public:
-    /**
-     * @brief Constructor.
-     * @param width Ancho del display en píxeles (típicamente 128).
-     * @param height Alto del display en píxeles (típicamente 64 o 32).
-     */
-    SSD1306(uint8_t width = 128, uint8_t height = 64);
+// Hardware Configuration Commands
+#define SSD1306_SET_START_LINE                          0x40
+#define SSD1306_SET_SEGMENT_REMAP                       0xA0
+#define SSD1306_SET_MULTIPLEX_RATIO                     0xA8
+#define SSD1306_COM_SCAN_DIR_INC                        0xC0
+#define SSD1306_COM_SCAN_DIR_DEC                        0xC8
+#define SSD1306_SET_DISPLAY_OFFSET                      0xD3
+#define SSD1306_SET_COM_PINS                            0xDA
+#define SSD1306_CHARGE_PUMP                             0x8D
 
-    /**
-     * @brief Destructor.
-     */
-    ~SSD1306();
+// Timing & Driving Scheme Setting Commands
+#define SSD1306_SET_DISPLAY_CLOCK_DIV_RATIO             0xD5
+#define SSD1306_SET_PRECHARGE_PERIOD                    0xD9
+#define SSD1306_SET_VCOM_DESELECT                       0xDB
 
-    /**
-     * @brief Inicializa el display con la configuración por defecto.
-     * @return true si la inicialización fue exitosa.
-     */
-    bool initialize();
+// I2C related
+#define SSD1306_COMMAND                     0x00
+#define SSD1306_DATA                        0xC0
+#define SSD1306_DATA_CONTINUE               0x40
+#define SSD1306_ADDR                        0x3C // alt 0x3D
+#define SSD1306_command(Reg)  I2C_Write_Byte(Reg, SSD1306_COMMAND)
+#define SSD1306_data(Data)    I2C_Write_Byte(Data, SSD1306_DATA_CONTINUE)
 
-    /**
-     * @brief Limpia todo el display (apaga todos los píxeles).
-     */
-    void clearDisplay();
+#define BLACK                 0
+#define WHITE                 1
+#define INVERSE               2
 
-    /**
-     * @brief Muestra el buffer interno en el display.
-     */
-    void display();
+// Delays
+#define SSD1306_INITDELAY 100 // mS
 
-    /**
-     * @brief Establece el contraste del display.
-     * @param contrast Valor de contraste (0-255).
-     */
-    void setContrast(uint8_t contrast);
 
-    /**
-     * @brief Invierte los colores del display.
-     * @param invert true para invertir, false para normal.
-     */
-    void invertDisplay(bool invert);
+// *********** CLASS SECTION ***********8
+class SSD1306 : public SSD1306_graphics  {
+  public:
+	SSD1306(int16_t oledwidth, int16_t oledheight);
+	~SSD1306();
 
-    /**
-     * @brief Enciende o apaga el display.
-     * @param on true para encender, false para apagar.
-     */
-    void setDisplayOn(bool on);
+	uint8_t* buffer = nullptr;
 
-    /**
-     * @brief Dibuja un píxel en el buffer.
-     * @param x Coordenada X.
-     * @param y Coordenada Y.
-     * @param color 1 = encendido, 0 = apagado.
-     */
-    void drawPixel(int x, int y, uint8_t color);
+	virtual void drawPixel(int16_t x, int16_t y, uint8_t color) override;
+	void OLEDupdate(void);
+	void OLEDclearBuffer(void);
+	void OLEDBuffer(int16_t x, int16_t y, uint8_t w, uint8_t h, uint8_t* data);
+	void OLEDFillScreen(uint8_t pixel, uint8_t mircodelay);
+	void OLEDFillPage(uint8_t page_num, uint8_t pixels,uint8_t delay);
+	void OLEDBitmap(int16_t x, int16_t y, int16_t w, int16_t h, const uint8_t* data, bool invert);
+	
+	void OLEDbegin(uint16_t I2C_speed = 0, uint8_t I2c_address= SSD1306_ADDR );
+	void OLEDinit(void);
+	void OLEDReset(void);
+	void OLEDPowerDown(void);
+	
+	void OLEDEnable(uint8_t on);
+	void OLEDContrast(uint8_t OLEDcontrast);
+	void OLEDInvert(bool on);
+	
+	void OLED_StartScrollRight(uint8_t start, uint8_t stop); 
+	void OLED_StartScrollLeft(uint8_t start, uint8_t stop) ;
+	void OLED_StartScrollDiagRight(uint8_t start, uint8_t stop) ;
+	void OLED_StartScrollDiagLeft(uint8_t start, uint8_t stop) ;
+	void OLED_StopScroll(void) ;
+	
 
-    /**
-     * @brief Dibuja una línea usando el algoritmo de Bresenham.
-     * @param x0 Punto inicial X.
-     * @param y0 Punto inicial Y.
-     * @param x1 Punto final X.
-     * @param y1 Punto final Y.
-     * @param color Color de la línea.
-     */
-    void drawLine(int x0, int y0, int x1, int y1, uint8_t color);
+  private:
 
-    /**
-     * @brief Dibuja un rectángulo.
-     * @param x Esquina superior izquierda X.
-     * @param y Esquina superior izquierda Y.
-     * @param w Ancho.
-     * @param h Alto.
-     * @param color Color del borde.
-     */
-    void drawRect(int x, int y, int w, int h, uint8_t color);
+	void I2C_Write_Byte(uint8_t value, uint8_t Cmd);
+	void OLED_I2C_OFF(void);
+	void OLED_I2C_ON(void);
+	uint16_t _I2C_speed = 0 ;
+	uint8_t _I2C_address = SSD1306_ADDR ;
+	int _I2C_fd = -1 ;   // Descriptor del adaptador /dev/i2c-N (Linux)
+	
+	int16_t _OLED_WIDTH;
+	int16_t _OLED_HEIGHT;
+	int8_t _OLED_PAGE_NUM;
+	uint8_t bufferWidth ;
+	uint8_t bufferHeight ;
 
-    /**
-     * @brief Dibuja un rectángulo relleno.
-     * @param x Esquina superior izquierda X.
-     * @param y Esquina superior izquierda Y.
-     * @param w Ancho.
-     * @param h Alto.
-     * @param color Color de relleno.
-     */
-    void fillRect(int x, int y, int w, int h, uint8_t color);
+}; // end of class
 
-    /**
-     * @brief Dibuja un carácter en la posición especificada.
-     * @param x Posición X.
-     * @param y Posición Y.
-     * @param c Carácter a dibujar.
-     * @param size Tamaño (1 = 8px, 2 = 16px, etc.).
-     * @param color Color del texto.
-     */
-    void drawChar(int x, int y, char c, uint8_t size, uint8_t color);
+#endif // end of guard header
 
-    /**
-     * @brief Escribe texto en el display.
-     * @param x Posición X inicial.
-     * @param y Posición Y inicial.
-     * @param text Texto a escribir.
-     * @param size Tamaño del texto.
-     * @param color Color del texto.
-     */
-    void drawText(int x, int y, const char* text, uint8_t size, uint8_t color);
-
-    /**
-     * @brief Obtiene el ancho del display.
-     * @return Ancho en píxeles.
-     */
-    uint8_t getWidth() const { return width_; }
-
-    /**
-     * @brief Obtiene el alto del display.
-     * @return Alto en píxeles.
-     */
-    uint8_t getHeight() const { return height_; }
-
-private:
-    /**
-     * @brief Envía un comando al display vía I2C.
-     * @param cmd Comando a enviar.
-     */
-    void sendCommand(uint8_t cmd);
-
-    /**
-     * @brief Envía datos al display vía I2C.
-     * @param data Puntero a los datos.
-     * @param len Cantidad de bytes.
-     */
-    void sendData(const uint8_t* data, uint16_t len);
-
-    uint8_t width_;
-    uint8_t height_;
-    uint8_t pages_;
-    bool initialized_;
-    uint8_t buffer_[1024]; // 128x64 / 8 = 1024 bytes
-    uint8_t i2c_addr_;
-};
-
-#endif // SSD1306_OLED_HPP

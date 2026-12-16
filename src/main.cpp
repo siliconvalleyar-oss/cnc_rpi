@@ -1,42 +1,69 @@
 /**
  * @file main.cpp
- * @brief Punto de entrada de la aplicación CNC Controller.
+ * @brief Punto de entrada principal de la aplicación BASIC para Raspberry Pi.
  *
- * Crea una instancia del dispositivo CNC utilizando smart pointers
- * para gestión automática de memoria, y ejecuta el bucle principal.
+ * @details Punto de entrada que integra el funcionamiento de la pantalla OLED
+ * SSD1306. Crea una instancia de Device::Device_t mediante un unique_ptr y
+ * ejecuta su método run(), que inicializa el display (acceso I2C por /dev/i2c-N)
+ * y dibuja la demostración básica en la pantalla.
  *
- * Uso:
- *   ./App              Ejecuta la aplicación normalmente
- *   ./App --version    Muestra la versión y termina
+ * Si se pasa el argumento --version, solo se muestra la versión sin tocar el
+ * hardware. La memoria se libera automáticamente al salir del main.
+ *
+ * Ejecución recomendada (necesita permisos de root para acceder a /dev/i2c-*):
+ *     sudo ./bin/App
+ *     sudo ./bin/App --version
+ *
+ * @author Proyecto BASIC (Raspberry Pi)
+ * @version 1.0.0
  */
 
 #include <memory>
-#include <iostream>
 #include <cstring>
-#include "cnc.hpp"
+#include <bcm2835.h>
+
+#include "Device_t.hpp"
 
 /**
- * @brief Función principal del programa.
- *
- * Crea un unique_ptr<Device::Device_t> y llama a run().
- * La memoria se libera automáticamente al salir del scope.
- *
- * @param argc Número de argumentos de línea de comandos.
- * @param argv Array de argumentos.
- * @return 0 si la ejecución fue exitosa, 1 en caso de error.
+ * @brief Punto de entrada de la aplicación.
+ * @param argc Número de argumentos de la línea de comandos.
+ * @param argv Vector de argumentos de la línea de comandos.
+ * @return Código de retorno del proceso (0 = éxito).
  */
 int main(int argc, char* argv[]) {
-    // Verificar argumento --version
-    if (argc > 1 && std::strcmp(argv[1], "--version") == 0) {
-        std::cout << "CNC Controller App v" << VERSION << std::endl;
+    // Soporte de argumentos:
+    //   --version / -v : solo muestra la versión y termina.
+    //   --fill         : enciende toda la pantalla (validación visual blanca).
+    bool showVersion = false;
+    bool fillMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            showVersion = true;
+        } else if (std::strcmp(argv[i], "--fill") == 0) {
+            fillMode = true;
+        }
+    }
+
+    // Si solo se pide la versión, mostrála y termina sin inicializar hardware.
+    // La versión se obtiene de la macro -DVERSION definida en el Makefile.
+    if (showVersion) {
+        std::printf("App v%s\n", VERSION);
         return 0;
     }
 
-    // Crear instancia del dispositivo con gestión inteligente de memoria
+    // Crea el dispositivo (incluye la pantalla OLED) con memoria gestionada.
+    // run() se encarga de: OLEDbegin() -> dibujar -> cerrar (acceso I2C vía /dev/i2c).
     auto device = std::make_unique<Device::Device_t>();
+    if (fillMode) {
+        return device->fillWhite();
+    }
 
-    // Ejecutar el bucle principal
-    device->run();
-
-    return 0;
+    // Bucle principal: ejecuta run() continuamente con delays de 10 segundos.
+    // Como run() invierte direction_ al final (fase de movimiento opposite),
+    // la dirección cambia automaticamente cada 10 segundos.
+    while (true) {
+        device->run(false);  // false = no mostrar versión, ejecutar secuencia completa
+        std::printf("Esperando 10 segundos antes de la próxima secuencia (dirección cambiará)...\n");
+        delay(10000);
+    }
 }
