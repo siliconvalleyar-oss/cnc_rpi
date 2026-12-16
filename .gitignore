@@ -33,3 +33,6 @@ firmware/lpc1769/build/
 # Python
 __pycache__/
 *.pyc
+
+tmp/
+
