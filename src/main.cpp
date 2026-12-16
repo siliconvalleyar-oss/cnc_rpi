@@ -58,29 +58,16 @@ int main(int argc, char* argv[]) {
         return device->fillWhite();
     }
 
-    // Bucle principal: ejecuta run() continuamente con delays de 600ms.
-    // Como run() invierte direction_ al final (fase de movimiento opposite),
-    // la dirección cambia automaticamente cada ciclo.
-    // La velocidad disminuye gradualmente cada ciclo (step_delay_ reduce 30µs).
+    // Bucle principal: mueve el motor back-and-forth cada 3 segundos.
+    // run() mueve un ciclo completo (un sentido).
+    // delay(3000) espera 3 segundos antes del siguiente ciclo.
+    // La dirección cambia automáticamente al final de cada run() gracias a
+    // la fase de "mover al lado opuesto" integrada.
     while (true) {
-        device->run(false);  // false = no mostrar versión, ejecutar secuencia completa
-
-// Reducir velocidad gradualmente (aumentar delay = ir más lento)
-        static int min_delay = 50;  // Delay mínimo en µs
-        int current_delay = device->getStepDelay();
-        if (current_delay > min_delay) {
-            current_delay -= 30;  // Reducir 30µs cada ciclo
-            if (current_delay < min_delay) current_delay = min_delay;
-            device->setStepDelay(current_delay);  // Actualizar en el objeto
-            std::printf("Velocidad actual: %dµs (mínimo: %dµs)\n", current_delay, min_delay);
-        }
-
-        // FORZAR cambio de dirección cada ciclo
-        bool current_dir = device->getDirection();
-        device->setDirection(!current_dir);  // Invertir dirección
-        std::printf("Ciclo: Dirección forzada a %s (anterior: %s)\n", 
-                    device->getDirection() ? "CW" : "CCW", 
-                    current_dir ? "CW" : "CCW");
-        delay(600);  // ~5 ciclos por 3 segundos
-    }  // cierra while(true)
-}  // cierra main()
+        std::printf("=== Ciclo de movimiento ===\n");
+        std::printf("Sentido actual: %s\n", device->getDirection() ? "CW" : "CCW");
+        device->run(false);  // Ejecutar secuencia de movimiento un sentido
+        std::printf("Secuencia completada. Cambiando de sentido...\n");
+        delay(3000);  // Esperar 3 segundos antes del próximo sentido
+    }
+}
