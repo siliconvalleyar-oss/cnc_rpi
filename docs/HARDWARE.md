@@ -230,10 +230,11 @@ Valores de referencia medidos en el host con la calibración simulada
 | Retracción del origen | 40 pasos + 5 del antirrebote |
 
 En placa el recorrido depende de la mecánica: se acepta una diferencia de unos
-±10 pasos, que es la tolerancia con la que el script contrasta el recorrido
-medido con esta tabla (`--travel-tolerance`, por defecto 10 pasos). Si difiere
-más del 10 %, revisar rozamiento, corriente del driver o pasos perdidos.
-Conversión a milímetros con `steps_per_mm`:
+±10 pasos, que es la tolerancia con la que el script contrasta el recorrido y
+el origen medidos con esta tabla (`--travel-tolerance`, por defecto 10 pasos;
+los valores de referencia se cambian con `--expected-travel` y
+`--expected-origin`). Si difiere más del 10 %, revisar rozamiento, corriente
+del driver o pasos perdidos. Conversión a milímetros con `steps_per_mm`:
 
 | `steps_per_mm` | Recorrido (mm) | Origen (mm) |
 |----------------|----------------|-------------|
@@ -277,15 +278,17 @@ make -C firmware/lpc1769 flash-test
 ./firmware/lpc1769/scripts/flash_and_test.py --home --expected-travel 0
 ```
 
-Tras `G28` el script compara el recorrido informado con la tabla de referencia
-(604 pasos ± 10): informa `[ OK ] recorrido N pasos dentro de la referencia`
-o falla con la diferencia medida. `--expected-travel` y `--travel-tolerance`
-son la referencia y la tolerancia en pasos.
+Tras `G28` el script compara el recorrido (604) y el origen (−45) con la tabla
+de referencia usando la misma tolerancia (±10): informa `[ OK ] recorrido N
+pasos dentro de la referencia` y `[ OK ] origen N pasos dentro de la
+referencia`, o falla con la diferencia medida. `--expected-travel`,
+`--expected-origin` y `--travel-tolerance` son la referencia de recorrido,
+la de origen y la tolerancia en pasos.
 
 | Código | Significado |
 |--------|-------------|
-| 0 | Línea de arranque, `PROBE`, `G28`, recorrido dentro de tolerancia, `M114` y persistencia correctos |
-| 1 | Fallo de prueba (sin arranque, sensor ausente, `G28` incompleto, recorrido fuera de tolerancia, posición o flash distinta) |
+| 0 | Línea de arranque, `PROBE`, `G28`, recorrido y origen dentro de tolerancia, `M114` y persistencia correctos |
+| 1 | Fallo de prueba (sin arranque, sensor ausente, `G28` incompleto, recorrido u origen fuera de tolerancia, posición o flash distinta) |
 | 2 | Entorno incompleto: falta `lpc21isp`/`pyserial`, el `.bin` o el puerto serie |
 
 ### Fallos típicos
@@ -295,6 +298,7 @@ son la referencia y la tolerancia en pasos.
 | No llega el banner | Jumper de ISP puesto, `.elf` flasheado sin checksum, TX/RX sin cruzar, GND sin unir, puerto equivocado, otra consola abierta |
 | `lpc21isp` no sincroniza | P2.10 no estaba a GND al resetear, adaptador a 5 V o puerto ocupado |
 | Recorrido fuera de tolerancia | Mecánica distinta (ajustar `--expected-travel`/`--travel-tolerance`) o pasos perdidos por rozamiento/corriente |
+| Origen fuera de tolerancia | Retracción tras `G28` distinta o pasos perdidos: ajustar `--expected-origin` o revisar el driver |
 | `G28` no termina | Driver sin VMOT, motor desconectado o sensor que nunca se activa |
 | `G28: calibración incompleta` | Un tope no se detectó: revisar `PROBE` y el cableado |
 | El eje gira al revés | Sentido de la bobina o cableado de `DIR` (P0.5): invertir una fase del motor |
