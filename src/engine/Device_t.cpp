@@ -72,6 +72,7 @@ Device_t::Device_t()
       limitMaxPin_(LIMIT_MAX_PIN),
       presented_(false),        // Presentación no mostrada aún
       limit_type_(0),           // 0=Normal Abierto (NO) por defecto
+      step_delay_(500),         // Delay entre pasos por defecto (500µs)
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
       steps_per_mm_(1600)   // 12800 pasos / 8mm = 1600 pasos/mm
@@ -133,9 +134,9 @@ int Device_t::moveMotor(bool direction, int steps) {
 
         // Generar pulso de paso
         bcm2835_gpio_write(stepPin_, HIGH);
-        delayMicroseconds(500);
+        delayMicroseconds(step_delay_);
         bcm2835_gpio_write(stepPin_, LOW);
-        delayMicroseconds(500);
+        delayMicroseconds(step_delay_);
 
         stepsTaken_++;
     }
@@ -354,7 +355,7 @@ int Device_t::run(bool showVersion) {
 
 // Implementación de fillWhite: enciende todos los píxeles de la pantalla para validar Display
 
-// Dibuja la información del motor en la pantalla OLED
+// Dibuja la información del motor en la pantalla OLED con diseño banner/Variable
 void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Inicializar display si no está listo
     if (!hwReady_) {
@@ -368,51 +369,50 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Determinar dirección texto
     const char* dirStr = dir ? "CW" : "CCW";
 
-    // Limpiar buffer
-    oled_->OLEDclearBuffer();
-
-    // --- PANTALLA DE PRESENTACIÓN AL INICIO ---
-    if (!presented_) {
-        presented_ = true;
-        // Título
-        oled_->setTextColor(WHITE);
-        oled_->setTextSize(2);
-        oled_->setCursor(0, 0);
-        oled_->print("CNC v1.0.0");
-
-        // Configuración
-        oled_->setCursor(0, 20);
-        oled_->print("Tornillo: 8mm");
-
-        oled_->setCursor(0, 40);
-        oled_->print("Steps/mm: 1600");
-
-        oled_->setCursor(0, 60);
-        oled_->print("Presione START");
-
-        oled_->OLEDupdate();
-        delay(3000);  // Mostrar 3 segundos
-    }
-
-    // --- PANTALLA OPERATIVA DESPUÉS DE LA PRESENTACIÓN ---
-    // Título
+    // --- BANNER FIXO (siempre visible en la línea superior) ---
+    // Línea 0: Título CNC (siempre visible)
     oled_->setTextColor(WHITE);
-    oled_->setTextSize(2);
+    oled_->setTextSize(1);  // Tamaño 1 para el banner fijo (más estrecho)
     oled_->setCursor(0, 0);
-    oled_->print("CNC v1.0.0");
+    oled_->print("CNC v1.0.0 BANNER FIXO");
 
-    // Dirección
-    oled_->setCursor(0, 22);
+    // --- ZONA VARIABLE (información que cambia cada actualización) ---
+    // Limpiar las líneas variables (líneas 2, 4, 6)
+    oled_->setTextSize(1);
+    oled_->setCursor(0, 12);
+    oled_->print("                 ");  // Borra línea
+
+    oled_->setCursor(0, 24);
+    oled_->print("                 ");  // Borra línea
+
+    oled_->setCursor(0, 36);
+    oled_->print("                 ");  // Borra línea
+
+    oled_->setCursor(0, 48);
+    oled_->print("                 ");  // Borra línea
+
+    // Mostrar información variable con tamaño 1 para caber más texto
+    oled_->setTextColor(WHITE);
+    oled_->setTextSize(1);
+
+    // Línea 12: Dirección
+    oled_->setCursor(0, 12);
     oled_->print("Dir: ");
     oled_->print(dirStr);
 
-    // Vueltas dadas
-    oled_->setCursor(0, 44);
+    // Línea 24: Velocidad (delay entre pasos)
+    oled_->setCursor(0, 24);
+    oled_->print("Vel: ");
+    oled_->print(step_delay_);
+    oled_->print("us");
+
+    // Línea 36: Vueltas dadas
+    oled_->setCursor(0, 36);
     oled_->print("Vueltas: ");
     oled_->print(totalSteps);
 
-    // Pasos totales
-    oled_->setCursor(0, 66);
+    // Línea 48: Pasos totales
+    oled_->setCursor(0, 48);
     oled_->print("Pasos: ");
     oled_->print(steps);
 
