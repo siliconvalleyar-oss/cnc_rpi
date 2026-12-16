@@ -58,12 +58,22 @@ int main(int argc, char* argv[]) {
         return device->fillWhite();
     }
 
-    // Bucle principal: ejecuta run() continuamente con delays de 10 segundos.
+    // Bucle principal: ejecuta run() continuamente con delays de 600ms.
     // Como run() invierte direction_ al final (fase de movimiento opposite),
-    // la dirección cambia automaticamente cada 10 segundos.
+    // la dirección cambia automaticamente cada ciclo.
+    // La velocidad disminuye gradualmente cada ciclo (step_delay_ reduce 30µs).
     while (true) {
         device->run(false);  // false = no mostrar versión, ejecutar secuencia completa
-        std::printf("Esperando 10 segundos antes de la próxima secuencia (dirección cambiará)...\n");
-        delay(10000);
-    }
-}
+
+        // Reducir velocidad gradualmente (aumentar delay = ir más lento)
+        static int min_delay = 50;  // Delay mínimo en µs
+        if (step_delay_ > min_delay) {
+            step_delay_ -= 30;  // Reducir 30µs cada ciclo
+            if (step_delay_ < min_delay) step_delay_ = min_delay;
+            std::printf("Velocidad actual: %dµs (mínimo: %dµs)\n", step_delay_, min_delay);
+        }
+
+        std::printf("Ciclo: Cambiando dirección (delay actual: %dµs)...\n", device->getStepDelay());
+        delay(600);  // ~5 ciclos por 3 segundos
+    }  // cierra while(true)
+}  // cierra main()
