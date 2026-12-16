@@ -65,17 +65,22 @@ int main(int argc, char* argv[]) {
     while (true) {
         device->run(false);  // false = no mostrar versión, ejecutar secuencia completa
 
-        // Reducir velocidad gradualmente (aumentar delay = ir más lento)
+// Reducir velocidad gradualmente (aumentar delay = ir más lento)
         static int min_delay = 50;  // Delay mínimo en µs
         int current_delay = device->getStepDelay();
         if (current_delay > min_delay) {
             current_delay -= 30;  // Reducir 30µs cada ciclo
             if (current_delay < min_delay) current_delay = min_delay;
-            device->step_delay_ = current_delay;  // Actualizar en el objeto
+            device->setStepDelay(current_delay);  // Actualizar en el objeto
             std::printf("Velocidad actual: %dµs (mínimo: %dµs)\n", current_delay, min_delay);
         }
 
-        std::printf("Ciclo: Cambiando dirección (delay actual: %dµs)...\n", device->getStepDelay());
+        // FORZAR cambio de dirección cada ciclo
+        bool current_dir = device->getDirection();
+        device->setDirection(!current_dir);  // Invertir dirección
+        std::printf("Ciclo: Dirección forzada a %s (anterior: %s)\n", 
+                    device->getDirection() ? "CW" : "CCW", 
+                    current_dir ? "CW" : "CCW");
         delay(600);  // ~5 ciclos por 3 segundos
     }  // cierra while(true)
 }  // cierra main()

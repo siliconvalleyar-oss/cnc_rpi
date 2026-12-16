@@ -197,11 +197,17 @@ private:
 /** @brief Delay entre pasos (velocidad): 100-2000 µs, default 500 */
     public: int step_delay_;
 
-    /** @brief Obtiene el delay actual entre pasos */
-    int getStepDelay() const { return step_delay_; }
+/** @brief Obtiene el delay actual entre pasos */
+    public: int getStepDelay() const { return step_delay_; }
 
     /** @brief Establece el delay entre pasos */
     public: void setStepDelay(int delay) { step_delay_ = delay; }
+
+    /** @brief Obtiene la dirección actual */
+    public: bool getDirection() const { return direction_; }
+
+    /** @brief Establece la dirección */
+    public: void setDirection(bool dir) { direction_ = dir; }
 
 /** @brief Contador de pasos realizados en la secuencia actual. */
     int stepsTaken_;
