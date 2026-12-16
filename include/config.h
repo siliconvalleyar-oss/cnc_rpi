@@ -18,12 +18,12 @@
 #define LIMIT_Y_MIN   25  // Default GPIO25 - Y min limit
 #define LIMIT_Y_MAX   27  // Default GPIO27 - Y max limit
 
-// Configurable Z axis pins (default - user can redefine)
-#define STEP_PIN_Z    28  // Default GPIO28 - Step Z axis
-#define DIR_PIN_Z     29  // Default GPIO29 - Dir Z axis
-#define EN_PIN_Z      30  // Default GPIO30 - Enable Z axis
-#define LIMIT_Z_MIN   31  // Default GPIO31 - Z min limit
-#define LIMIT_Z_MAX   32  // Default GPIO32 - Z max limit
+// Z axis pins (valid GPIO 0-27). GPIO28-32 do NOT exist on the 40-pin header.
+#define STEP_PIN_Z    5   // GPIO5  - Step Z axis
+#define DIR_PIN_Z     6   // GPIO6  - Dir Z axis
+#define EN_PIN_Z      12  // GPIO12 - Enable Z axis
+#define LIMIT_Z_MIN   13  // GPIO13 - Z min limit
+#define LIMIT_Z_MAX   16  // GPIO16 - Z max limit
 
 // === TRAVEL LIMITS (mm) ===
 #define X_MAX_TRAVEL  200.0  // X axis maximum travel in mm
@@ -50,6 +50,10 @@
 // === DEFAULT FEED RATES (mm/min) ===
 #define DEFAULT_FEED_RATE 1000.0
 #define DEFAULT_TRAVERSE   200.0
+
+// === FILES / CONSOLE MENU ===
+#define GCODE_DIR "./nc_files/"
+#define GCODE_EXTENSIONS ".txt,.nc,.gcode,.ngc,.tap"
 
 // === DISPLAY SETTINGS ===
 #define OLED_WIDTH  128
@@ -87,10 +91,11 @@ typedef struct {
     float x_max_travel;
     float y_max_travel;
     float z_max_travel;
+    float default_feed;   // mm/min
 } CncConfig;
 
-// Default configuration (defined in config.cpp)
-extern const CncConfig cnf;
+// Runtime configuration (defined in main.cpp, editable from the console menu)
+extern CncConfig cnf;
 
 #endif // _CONFIG_H_
 

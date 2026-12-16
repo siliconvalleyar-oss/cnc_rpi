@@ -40,21 +40,16 @@ static volatile bool g_running = true;
 // Auto-home on start configuration
 static bool g_auto_home_on_start = true;
 
-// Configuration structure
-static CncConfig g_cnf;
-
-// Global configuration (declared extern in config.h)
-const CncConfig cnf = {
+// Global configuration (declared extern in config.h, editable from the menu)
+CncConfig cnf = {
     X_STEPS_PER_MM, Y_STEPS_PER_MM, Z_STEPS_PER_MM,
-    X_MAX_TRAVEL, Y_MAX_TRAVEL, Z_MAX_TRAVEL
+    X_MAX_TRAVEL, Y_MAX_TRAVEL, Z_MAX_TRAVEL,
+    DEFAULT_FEED_RATE
 };
 
 // Current positions
 static CncPosition g_mpos = {0, 0, 0};  // Machine position (absolute)
 static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
-
-// Feed override percentage
-static int g_feed_override = 100;  // 0-150%
 
 // Signal handler for clean shutdown
 static void handle_signal(int sig) {
@@ -128,25 +123,34 @@ static void app_init_hardware(void) {
     g_wpos.z = 0;
 }
 
-// Main application loop
-// Handles: menu input, real-time stepping, status reporting
-static void app_main_loop(void) {
-    // Main loop - handle real-time operations
-    // In this implementation, the menu system is the primary loop
-    // Real-time stepping would go here for continuous motion
+// Refresca el OLED con la posicion actual de los 3 ejes.
+// Se usa desde main y desde el menu de consola.
+void app_refresh_display(void) {
+    CncPosition p = stepper_get_position();
+    char line[24];
 
-    while (g_running) {
-        // Poll for menu input (non-blocking)
-        // In real implementation: poll GPIO buttons + terminal keyboard
-        // For now, use menu system input handling
+    oled.clear();
+    oled.print_row("CNC Controller", 0);
 
-        // Update OLED status display (while menu not active)
-        // ...
+    snprintf(line, sizeof(line), "X: %9.2f mm", p.x);
+    oled.print_row(line, 1);
+    snprintf(line, sizeof(line), "Y: %9.2f mm", p.y);
+    oled.print_row(line, 2);
+    snprintf(line, sizeof(line), "Z: %9.2f mm", p.z);
+    oled.print_row(line, 3);
 
-        // Small delay to prevent busy-waiting
-        gpio_hal_delay_ms(10);
-    }
+    oled.print_row("----------------", 4);
+
+    snprintf(line, sizeof(line), "Feed: %d%%", stepper_get_feed_override());
+    oled.print_row(line, 5);
+
+    snprintf(line, sizeof(line), "Status: %s", stepper_any_moving() ? "MOVING" : "IDLE");
+    oled.print_row(line, 6);
+
+    oled.print_row("Console: menu", 7);
+    oled.update();
 }
+
 
 // Show startup screen on OLED
 static void app_show_startup_screen(void) {
@@ -171,32 +175,19 @@ static void app_auto_home_start(void) {
     oled.print("Auto-homing...", 0, 20);
     oled.update();
 
-    // Home Z first (raise up to clear any obstruction)
-    printf("Homing Z axis...\n");
-    // In real implementation: limits_homming_axis(2);
-    // For now, just set Z to safe position
-    stepper_move_z_mm(cnf.z_max_travel);
+    // Homing de los ejes (Z, X, Y segun cnc_limits)
+    limits_home_all();
 
-    // Small delay
-    gpio_hal_delay_ms(500);
-
-    // Home X and Y
-    printf("Homing X and Y axes...\n");
-    // limits_homming_axis(0);  // X
-    // limits_homming_axis(1);  // Y
-
-    // Set origin at current position after homing
+    // Origen de maquina y de trabajo en cero
+    stepper_set_position(0, 0, 0);
     gcode_parser_set_position(0, 0, 0);
     g_mpos.x = 0; g_mpos.y = 0; g_mpos.z = 0;
     g_wpos.x = 0; g_wpos.y = 0; g_wpos.z = 0;
 
     printf("Auto-homing complete\n");
 
-    // Show status on OLED
-    oled.clear();
-    oled.print("Homing complete", 0, 20);
-    oled.update();
-    gpio_hal_delay_ms(1000);
+    app_refresh_display();
+    gpio_hal_delay_ms(300);
 }
 
 // Parse command line arguments
@@ -245,17 +236,18 @@ int main(int argc, char* argv[]) {
     // Auto-home all axes on startup (respecting config)
     app_auto_home_start();
 
-    // Initialize menu system
+    // Initialize menu system and show initial axis positions
     printf("Initializing menu system...\n");
     menu_init();
+    app_refresh_display();
 
-    // Main application loop
-    printf("Starting main loop...\n");
-    app_main_loop();
+    // Main loop: menu de consola
+    printf("Starting console menu...\n");
+    menu_run();
 
-    // Cleanup on exit
+    // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
-    stepper_set_enable(false);     // Disable steppers
+    stepper_cleanup();           // Disable steppers and release bcm2835
     oled.clear();                // Clear OLED
     oled.update();               // Update display
     gpio_hal_close();            // Close GPIO subsystem

@@ -38,8 +38,8 @@ void limits_init(void) {
 
     // Initialize Z axis limits (from config.h defaults)
     // Note: GPIO28-32 don't exist on 40-pin header, using re-assigned pins
-    g_limits[2].gpio_min = 5;  // Z min: GPIO5 (reassigned from default 31)
-    g_limits[2].gpio_max = 6;  // Z max: GPIO6 (reassigned from default 32)
+    g_limits[2].gpio_min = LIMIT_Z_MIN;  // Z min: GPIO13
+    g_limits[2].gpio_max = LIMIT_Z_MAX;  // Z max: GPIO16
     g_limits[2].min_active_low = true;
     g_limits[2].max_active_low = true;
 
@@ -98,14 +98,16 @@ LimitState limits_read(int axis) {
 
 // Check if min limit triggered for an axis
 bool limits_min_triggered(int axis) {
-    LimitState state = limits_read(axis);
-    return (state == LIMIT_CLOSED);
+    if (axis < 0 || axis > 2) return false;
+    limits_read(axis);
+    return g_limits[axis].triggered_min;
 }
 
 // Check if max limit triggered for an axis
 bool limits_max_triggered(int axis) {
-    LimitState state = limits_read(axis);
-    return (state == LIMIT_CLOSED);
+    if (axis < 0 || axis > 2) return false;
+    limits_read(axis);
+    return g_limits[axis].triggered_max;
 }
 
 // Check if any limit triggered on any axis

@@ -49,6 +49,13 @@ void stepper_relative_x_mm(float mm);
 void stepper_relative_y_mm(float mm);
 void stepper_relative_z_mm(float mm);
 
+// Movimiento lineal coordinado (deltas en mm) a un avance dado (mm/min).
+// Genera los pulsos STEP reales, respeta limites de recorrido y actualiza la posicion.
+void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
+
+// Fija la posicion actual (pasos y mm) sin mover motores.
+void stepper_set_position(float x, float y, float z);
+
 // Get current position
 CncPosition stepper_get_position(void);
 
@@ -61,7 +68,16 @@ void stepper_set_enable(bool enabled);
 // Set speed (mm/min) for axis
 void stepper_set_speed_mm_min(float speed_x, float speed_y, float speed_z);
 
+// Avance por defecto y override (50..150 %)
+void stepper_set_feed_rate(float mm_min);
+float stepper_get_feed_rate(void);
+void stepper_set_feed_override(int percent);
+int stepper_get_feed_override(void);
+
 // Check if any axis is moving
 bool stepper_any_moving(void);
+
+// Libera GPIO y deshabilita motores
+void stepper_cleanup(void);
 
 #endif // _STEPPER_H_

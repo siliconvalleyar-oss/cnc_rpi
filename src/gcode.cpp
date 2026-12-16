@@ -451,15 +451,15 @@ bool gcode_handle_g00(GcodeCommand cmd) {
     if (target_z < 0) target_z = 0;
     if (target_z > cnf.z_max_travel) target_z = cnf.z_max_travel;
 
-    // Move axes (using stepper moves)
-    stepper_move_x_mm(target_x);
-    stepper_move_y_mm(target_y);
-    stepper_move_z_mm(target_z);
+    // Movimiento lineal coordinado de los 3 ejes (rapido).
+    CncPosition pos = stepper_get_position();
+    stepper_move_linear_mm(target_x - pos.x, target_y - pos.y, target_z - pos.z, DEFAULT_TRAVERSE);
 
-    // Update position
-    g_parser.x = target_x;
-    g_parser.y = target_y;
-    g_parser.z = target_z;
+    // Update position (real, desde el stepper)
+    pos = stepper_get_position();
+    g_parser.x = pos.x;
+    g_parser.y = pos.y;
+    g_parser.z = pos.z;
 
     printf("G00: Move to X=%.3f Y=%.3f Z=%.3f (mm)\n", target_x, target_y, target_z);
     return true;
@@ -474,11 +474,7 @@ bool gcode_handle_g01(GcodeCommand cmd) {
 
     // Use feed rate if specified and valid, otherwise use default
     if (feed_rate <= 0) {
-        if (g_parser.feed_valid) {
-            feed_rate = DEFAULT_FEED_RATE;
-        } else {
-            feed_rate = DEFAULT_FEED_RATE;
-        }
+        feed_rate = (cnf.default_feed > 0.0f) ? cnf.default_feed : DEFAULT_FEED_RATE;
     }
 
     // Use absolute or incremental based on modal
@@ -503,15 +499,15 @@ bool gcode_handle_g01(GcodeCommand cmd) {
     if (target_z < 0) target_z = 0;
     if (target_z > cnf.z_max_travel) target_z = cnf.z_max_travel;
 
-    // Calculate stepper moves
-    stepper_move_x_mm(target_x);
-    stepper_move_y_mm(target_y);
-    stepper_move_z_mm(target_z);
+    // Movimiento lineal coordinado con avance F.
+    CncPosition pos = stepper_get_position();
+    stepper_move_linear_mm(target_x - pos.x, target_y - pos.y, target_z - pos.z, feed_rate);
 
-    // Update position
-    g_parser.x = target_x;
-    g_parser.y = target_y;
-    g_parser.z = target_z;
+    // Update position (real, desde el stepper)
+    pos = stepper_get_position();
+    g_parser.x = pos.x;
+    g_parser.y = pos.y;
+    g_parser.z = pos.z;
 
     printf("G01: Move to X=%.3f Y=%.3f Z=%.3f F=%.1f mm/min\n",
            target_x, target_y, target_z, feed_rate);

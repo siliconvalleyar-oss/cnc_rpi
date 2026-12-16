@@ -1,239 +1,316 @@
 #include "stepper.h"
 #include <bcm2835.h>
 #include <stdio.h>
+#include <math.h>
 
-// Static state
-static CncPosition g_position = {0, 0, 0};
+// --- Configuracion de pines por eje (0=X, 1=Y, 2=Z) -------------------------
+static const int kStepPin[3] = { STEP_PIN_X, STEP_PIN_Y, STEP_PIN_Z };
+static const int kDirPin[3]  = { DIR_PIN_X,  DIR_PIN_Y,  DIR_PIN_Z  };
+static const int kEnPin[3]   = { EN_PIN_X,   EN_PIN_Y,   EN_PIN_Z   };
+
+// Tiempos minimos del TB6600: ancho de pulso STEP >= 2.2 us, setup DIR >= 5 us.
+#define STEP_PULSE_US   5
+#define DIR_SETUP_US    5
+
+// --- Estado interno ---------------------------------------------------------
+static long g_steps[3] = { 0, 0, 0 };          // Posicion de maquina en pasos enteros
+static CncPosition g_position = { 0.0f, 0.0f, 0.0f }; // Posicion en mm (derivada de g_steps)
+static bool g_enabled[3] = { false, false, false };
+static volatile bool g_busy = false;
+static float g_feed_rate = DEFAULT_FEED_RATE;   // mm/min
+static int g_feed_override = 100;               // % (10..200)
 static CncStepperState g_stepper = {
-    true, true, true,      // axes enabled
-    true, true, true,      // directions (positive start)
-    0, 0, 0,               // step counts
-    0, 0, 0,               // target steps
-    false, false, false    // busy flags
+    false, false, false,
+    true, true, true,
+    0, 0, 0,
+    0, 0, 0,
+    false, false, false
 };
 
-// BCM2835 GPIO setup for stepper pins
+static float axis_steps_per_mm(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_steps_per_mm;
+        case 1: return cnf.y_steps_per_mm;
+        default: return cnf.z_steps_per_mm;
+    }
+}
+
+static float axis_max_travel(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_max_travel;
+        case 1: return cnf.y_max_travel;
+        default: return cnf.z_max_travel;
+    }
+}
+
+// Pulso de STEP para un eje (nivel alto durante STEP_PULSE_US, luego bajo).
+static void pulse_step_pin(int pin) {
+    bcm2835_gpio_write((uint8_t)pin, HIGH);
+    bcm2835_delayMicroseconds(STEP_PULSE_US);
+    bcm2835_gpio_write((uint8_t)pin, LOW);
+}
+
+// Configuracion inicial de pines GPIO para los 3 drivers.
 static void stepper_gpio_setup(void) {
-    // Initialize BCM2835
     if (!bcm2835_init()) {
-        printf("Error: BCM2835 init failed\n");
+        printf("Error: BCM2835 init failed (ejecute con sudo o use gpio_hal)\n");
         return;
     }
-    
-    // Set step/dir/enable pins as output
-    // X axis
-    bcm2835_gpio_fsel(STEP_PIN_X, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(DIR_PIN_X, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(EN_PIN_X, BCM2835_GPIO_FSEL_OUTP);
-    
-    // Y axis (configurable defaults)
-    bcm2835_gpio_fsel(STEP_PIN_Y, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(DIR_PIN_Y, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(EN_PIN_Y, BCM2835_GPIO_FSEL_OUTP);
-    
-    // Z axis (configurable defaults)
-    bcm2835_gpio_fsel(STEP_PIN_Z, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(DIR_PIN_Z, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(EN_PIN_Z, BCM2835_GPIO_FSEL_OUTP);
-    
-    // Set all pins to initial state (disabled)
-    bcm2835_gpio_write(STEP_PIN_X, LOW);
-    bcm2835_gpio_write(DIR_PIN_X, HIGH);  // default direction
-    bcm2835_gpio_write(EN_PIN_X, HIGH);   // enabled (active-low for TB6600)
-    
-    bcm2835_gpio_write(STEP_PIN_Y, LOW);
-    bcm2835_gpio_write(DIR_PIN_Y, HIGH);
-    bcm2835_gpio_write(EN_PIN_Y, HIGH);
-    
-    bcm2835_gpio_write(STEP_PIN_Z, LOW);
-    bcm2835_gpio_write(DIR_PIN_Z, HIGH);
-    bcm2835_gpio_write(EN_PIN_Z, HIGH);
+
+    for (int a = 0; a < 3; a++) {
+        bcm2835_gpio_fsel((uint8_t)kStepPin[a], BCM2835_GPIO_FSEL_OUTP);
+        bcm2835_gpio_fsel((uint8_t)kDirPin[a],  BCM2835_GPIO_FSEL_OUTP);
+        bcm2835_gpio_fsel((uint8_t)kEnPin[a],   BCM2835_GPIO_FSEL_OUTP);
+        bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
+        bcm2835_gpio_write((uint8_t)kDirPin[a], HIGH);
+        bcm2835_gpio_write((uint8_t)kEnPin[a], HIGH); // deshabilitado (activo-bajo)
+    }
 }
 
-// Initialize stepper motors
 void stepper_init(void) {
     stepper_gpio_setup();
-    // Set initial enable state (disabled = HIGH for TB6600)
     stepper_set_enable(false);
-    printf("Stepper motors initialized\n");
+    g_steps[0] = g_steps[1] = g_steps[2] = 0;
+    g_position.x = g_position.y = g_position.z = 0.0f;
+    printf("Stepper motors initialized (pulse %d us)\n", STEP_PULSE_US);
 }
 
-// Set step and direction for an axis
 void stepper_set_axis(int axis, bool step_level, bool dir_level) {
+    if (axis < 0 || axis > 2) return;
+    bcm2835_gpio_write((uint8_t)kStepPin[axis], step_level ? HIGH : LOW);
+    bcm2835_gpio_write((uint8_t)kDirPin[axis], dir_level ? HIGH : LOW);
     switch (axis) {
-        case 0: // X axis
-            bcm2835_gpio_write(STEP_PIN_X, step_level);
-            bcm2835_gpio_write(DIR_PIN_X, dir_level);
-            g_stepper.x_direction = dir_level;
-            break;
-        case 1: // Y axis
-            bcm2835_gpio_write(STEP_PIN_Y, step_level);
-            bcm2835_gpio_write(DIR_PIN_Y, dir_level);
-            g_stepper.y_direction = dir_level;
-            break;
-        case 2: // Z axis
-            bcm2835_gpio_write(STEP_PIN_Z, step_level);
-            bcm2835_gpio_write(DIR_PIN_Z, dir_level);
-            g_stepper.z_direction = dir_level;
-            break;
+        case 0: g_stepper.x_direction = dir_level; break;
+        case 1: g_stepper.y_direction = dir_level; break;
+        default: g_stepper.z_direction = dir_level; break;
     }
 }
 
-// Step pulse for X axis
 void stepper_step_x(void) {
-    bcm2835_gpio_write(STEP_PIN_X, HIGH);
-    bcm2835_delayMicroseconds(1);  // Pulse width
-    bcm2835_gpio_write(STEP_PIN_X, LOW);
+    pulse_step_pin(STEP_PIN_X);
+    g_steps[0]++;
+    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
     g_stepper.x_step_count++;
-    g_stepper.x_busy = (g_stepper.x_step_count < g_stepper.x_target_steps);
 }
 
-// Step pulse for Y axis
 void stepper_step_y(void) {
-    bcm2835_gpio_write(STEP_PIN_Y, HIGH);
-    bcm2835_delayMicroseconds(1);  // Pulse width
-    bcm2835_gpio_write(STEP_PIN_Y, LOW);
+    pulse_step_pin(STEP_PIN_Y);
+    g_steps[1]++;
+    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
     g_stepper.y_step_count++;
-    g_stepper.y_busy = (g_stepper.y_step_count < g_stepper.y_target_steps);
 }
 
-// Step pulse for Z axis
 void stepper_step_z(void) {
-    bcm2835_gpio_write(STEP_PIN_Z, HIGH);
-    bcm2835_delayMicroseconds(1);  // Pulse width
-    bcm2835_gpio_write(STEP_PIN_Z, LOW);
+    pulse_step_pin(STEP_PIN_Z);
+    g_steps[2]++;
+    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
     g_stepper.z_step_count++;
-    g_stepper.z_busy = (g_stepper.z_step_count < g_stepper.z_target_steps);
 }
 
-// Move to position in mm (absolute)
-void stepper_move_x_mm(float mm) {
-    if (mm < 0) mm = 0;
-    if (mm > cnf.x_max_travel) mm = cnf.x_max_travel;
-    
-    long target_steps = (long)(mm * cnf.x_steps_per_mm);
-    g_stepper.x_target_steps = (target_steps > 0) ? target_steps : 0;
-    g_stepper.x_step_count = 0;
-    g_stepper.x_busy = (g_stepper.x_step_count < g_stepper.x_target_steps);
-    
-    // Set direction based on current vs target position
-    CncPosition pos = stepper_get_position();
-    if (mm > pos.x) {
-        stepper_set_axis(0, HIGH, true);  // Positive direction
-    } else {
-        stepper_set_axis(0, HIGH, false); // Negative direction
+// Movimiento lineal coordinado con Bresenham y temporizacion por tiempo.
+// dx/dy/dz son deltas en mm; feed_mm_min es el avance sobre la longitud del vector.
+void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
+    float delta[3] = { dx, dy, dz };
+    long dsteps[3] = { 0, 0, 0 };
+    int dir[3] = { 0, 0, 0 };
+    bool clamped = false;
+
+    if (g_busy) {
+        printf("Stepper ocupado, movimiento ignorado\n");
+        return;
     }
+
+    if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
+    float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
+    if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
+
+    // Calcular destino en pasos, respetando limites de recorrido.
+    for (int a = 0; a < 3; a++) {
+        if (delta[a] == 0.0f) continue;
+
+        float target_mm = g_position.x; // placeholder, se sobreescribe abajo
+        switch (a) {
+            case 0: target_mm = g_position.x + delta[a]; break;
+            case 1: target_mm = g_position.y + delta[a]; break;
+            default: target_mm = g_position.z + delta[a]; break;
+        }
+        float max_mm = axis_max_travel(a);
+        if (target_mm < 0.0f) { target_mm = 0.0f; clamped = true; }
+        if (target_mm > max_mm) { target_mm = max_mm; clamped = true; }
+
+        long target_steps = lroundf(target_mm * axis_steps_per_mm(a));
+        dsteps[a] = target_steps - g_steps[a];
+        dir[a] = (dsteps[a] > 0) ? 1 : ((dsteps[a] < 0) ? -1 : 0);
+    }
+
+    if (clamped) {
+        printf("Aviso: movimiento limitado al recorrido maximo de la maquina\n");
+    }
+
+    long max_steps = 0;
+    for (int a = 0; a < 3; a++) {
+        long abs_steps = labs(dsteps[a]);
+        if (abs_steps > max_steps) max_steps = abs_steps;
+    }
+    if (max_steps == 0) return;
+
+    // Habilitar motores y fijar direcciones antes de emitir pulsos.
+    if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
+        stepper_set_enable(true);
+    }
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] != 0) {
+            bcm2835_gpio_write((uint8_t)kDirPin[a], dir[a] > 0 ? HIGH : LOW);
+            switch (a) {
+                case 0: g_stepper.x_direction = (dir[a] > 0); break;
+                case 1: g_stepper.y_direction = (dir[a] > 0); break;
+                default: g_stepper.z_direction = (dir[a] > 0); break;
+            }
+        }
+    }
+    bcm2835_delayMicroseconds(DIR_SETUP_US);
+
+    // Longitud real recorrida (mm) a partir de los pasos enteros.
+    float moved[3];
+    for (int a = 0; a < 3; a++) {
+        moved[a] = (float)dsteps[a] / axis_steps_per_mm(a);
+    }
+    float length_mm = sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+
+    // Intervalo entre ticks (pasos) en microsegundos.
+    double interval_us = ((double)length_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)max_steps);
+    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+
+    printf("Mover: dX=%.3f dY=%.3f dZ=%.3f mm | F=%.0f mm/min | %ld pasos\n",
+           moved[0], moved[1], moved[2], effective_feed, max_steps);
+
+    g_busy = true;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
+
+    long acc[3] = { 0, 0, 0 };
+    long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
+
+    for (long tick = 0; tick < max_steps; tick++) {
+        int active[3] = { 0, 0, 0 };
+        for (int a = 0; a < 3; a++) {
+            acc[a] += abs_d[a];
+            if (acc[a] >= max_steps) {
+                acc[a] -= max_steps;
+                active[a] = 1;
+                bcm2835_gpio_write((uint8_t)kStepPin[a], HIGH);
+            }
+        }
+
+        bcm2835_delayMicroseconds(STEP_PULSE_US);
+
+        for (int a = 0; a < 3; a++) {
+            if (active[a]) {
+                bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
+                g_steps[a] += dir[a]; // +-1 paso
+                switch (a) {
+                    case 0: g_stepper.x_step_count++; break;
+                    case 1: g_stepper.y_step_count++; break;
+                    default: g_stepper.z_step_count++; break;
+                }
+            }
+        }
+
+        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
+        if (rest_us > 0) {
+            bcm2835_delayMicroseconds((unsigned int)rest_us);
+        }
+    }
+
+    // Actualizar posicion en mm desde los pasos enteros (sin acumular error).
+    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+
+    g_busy = false;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
+}
+
+// Movimiento absoluto de un eje (limites 0..max_travel).
+void stepper_move_x_mm(float mm) {
+    stepper_move_linear_mm(mm - g_position.x, 0.0f, 0.0f, g_feed_rate);
 }
 
 void stepper_move_y_mm(float mm) {
-    if (mm < 0) mm = 0;
-    if (mm > cnf.y_max_travel) mm = cnf.y_max_travel;
-    
-    long target_steps = (long)(mm * cnf.y_steps_per_mm);
-    g_stepper.y_target_steps = (target_steps > 0) ? target_steps : 0;
-    g_stepper.y_step_count = 0;
-    g_stepper.y_busy = (g_stepper.y_step_count < g_stepper.y_target_steps);
-    
-    // Set direction based on current vs target position
-    CncPosition pos = stepper_get_position();
-    if (mm > pos.y) {
-        stepper_set_axis(1, HIGH, true);  // Positive direction
-    } else {
-        stepper_set_axis(1, HIGH, false); // Negative direction
-    }
+    stepper_move_linear_mm(0.0f, mm - g_position.y, 0.0f, g_feed_rate);
 }
 
 void stepper_move_z_mm(float mm) {
-    if (mm < 0) mm = 0;
-    if (mm > cnf.z_max_travel) mm = cnf.z_max_travel;
-    
-    long target_steps = (long)(mm * cnf.z_steps_per_mm);
-    g_stepper.z_target_steps = (target_steps > 0) ? target_steps : 0;
-    g_stepper.z_step_count = 0;
-    g_stepper.z_busy = (g_stepper.z_step_count < g_stepper.z_target_steps);
-    
-    // Set direction based on current vs target position
-    CncPosition pos = stepper_get_position();
-    if (mm > pos.z) {
-        stepper_set_axis(2, HIGH, true);  // Positive direction
-    } else {
-        stepper_set_axis(2, HIGH, false); // Negative direction
-    }
+    stepper_move_linear_mm(0.0f, 0.0f, mm - g_position.z, g_feed_rate);
 }
 
-// Set relative move
-void stepper_relative_x_mm(float mm) {
-    // Get current position and add relative move
-    CncPosition pos = stepper_get_position();
-    stepper_move_x_mm(pos.x + mm);
+void stepper_relative_x_mm(float mm) { stepper_move_linear_mm(mm, 0.0f, 0.0f, g_feed_rate); }
+void stepper_relative_y_mm(float mm) { stepper_move_linear_mm(0.0f, mm, 0.0f, g_feed_rate); }
+void stepper_relative_z_mm(float mm) { stepper_move_linear_mm(0.0f, 0.0f, mm, g_feed_rate); }
+
+void stepper_set_position(float x, float y, float z) {
+    g_position.x = x;
+    g_position.y = y;
+    g_position.z = z;
+    g_steps[0] = lroundf(x * axis_steps_per_mm(0));
+    g_steps[1] = lroundf(y * axis_steps_per_mm(1));
+    g_steps[2] = lroundf(z * axis_steps_per_mm(2));
 }
 
-void stepper_relative_y_mm(float mm) {
-    CncPosition pos = stepper_get_position();
-    stepper_move_y_mm(pos.y + mm);
-}
-
-void stepper_relative_z_mm(float mm) {
-    CncPosition pos = stepper_get_position();
-    stepper_move_z_mm(pos.z + mm);
-}
-
-// Get current position
 CncPosition stepper_get_position(void) {
     return g_position;
 }
 
-// Wake stepper from sleep
 void stepper_wake(void) {
     stepper_set_enable(true);
 }
 
-// Set enable state for all axes
 void stepper_set_enable(bool enabled) {
-    // TB6600 enable is active-low: LOW = enabled, HIGH = disabled
-    bool level = !enabled;  // Invert for active-low
-    bcm2835_gpio_write(EN_PIN_X, level);
-    bcm2835_gpio_write(EN_PIN_Y, level);
-    bcm2835_gpio_write(EN_PIN_Z, level);
-    
+    // TB6600: enable activo-bajo (LOW = habilitado, HIGH = deshabilitado).
+    bool level = !enabled;
+    for (int a = 0; a < 3; a++) {
+        bcm2835_gpio_write((uint8_t)kEnPin[a], level ? HIGH : LOW);
+        g_enabled[a] = enabled;
+    }
     g_stepper.x_enabled = enabled;
     g_stepper.y_enabled = enabled;
     g_stepper.z_enabled = enabled;
 }
 
-// Set speed (mm/min) for axis
 void stepper_set_speed_mm_min(float speed_x, float speed_y, float speed_z) {
-    // Calculate delay per step based on speed
-    // speed_mm_min = mm/min
-    // steps_per_rev = 3200 (1/16 microstepping)
-    // steps_per_mm = configured value
-    // delay_us per step = 60,000,000 / (speed_mm_min * steps_per_mm)
-    
-    // For now, store speeds for use in the planner
-    (void)speed_x;
+    // Se usa speed_x como avance base; speed_y/z se ignoran por ahora.
     (void)speed_y;
     (void)speed_z;
+    if (speed_x > 0.0f) g_feed_rate = speed_x;
 }
 
-// Check if any axis is moving
+void stepper_set_feed_rate(float mm_min) {
+    if (mm_min > 0.0f) g_feed_rate = mm_min;
+}
+
+float stepper_get_feed_rate(void) {
+    return g_feed_rate;
+}
+
+void stepper_set_feed_override(int percent) {
+    if (percent < 10) percent = 10;
+    if (percent > 200) percent = 200;
+    g_feed_override = percent;
+}
+
+int stepper_get_feed_override(void) {
+    return g_feed_override;
+}
+
 bool stepper_any_moving(void) {
-    return g_stepper.x_busy || g_stepper.y_busy || g_stepper.z_busy;
+    return g_busy;
 }
 
-// Cleanup GPIO on exit
 void stepper_cleanup(void) {
     stepper_set_enable(false);
-    bcm2835_gpio_write(STEP_PIN_X, LOW);
-    bcm2835_gpio_write(DIR_PIN_X, LOW);
-    bcm2835_gpio_write(EN_PIN_X, HIGH);
-    
-    bcm2835_gpio_write(STEP_PIN_Y, LOW);
-    bcm2835_gpio_write(DIR_PIN_Y, LOW);
-    bcm2835_gpio_write(EN_PIN_Y, HIGH);
-    
-    bcm2835_gpio_write(STEP_PIN_Z, LOW);
-    bcm2835_gpio_write(DIR_PIN_Z, LOW);
-    bcm2835_gpio_write(EN_PIN_Z, HIGH);
-    
+    for (int a = 0; a < 3; a++) {
+        bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
+        bcm2835_gpio_write((uint8_t)kDirPin[a], LOW);
+        bcm2835_gpio_write((uint8_t)kEnPin[a], HIGH);
+    }
     bcm2835_close();
 }

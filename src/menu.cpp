@@ -3,222 +3,423 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <bcm2835.h>
+#include <strings.h>
 #include <dirent.h>
+#include <unistd.h>
 
-// Function declarations (defined later in file but declared here)
+// Archivo G-code abierto por el parser (definido en gcode.cpp)
 extern FILE* g_current_file;
 
-// OLED instance (defined in main.cpp)
-extern OledDriver oled;
+// Estado del menu
+static bool g_menu_running = false;
 
-// Menu configuration flags from config.h
-extern bool g_menu_show_status;
-extern bool g_menu_show_origin;
-extern bool g_menu_show_limits;
-extern bool g_menu_show_files;
-extern bool g_menu_show_axes;
-extern bool g_menu_show_feedrate;
-extern bool g_menu_autoscroll_enable;
-extern int   g_menu_autoscroll_delay;
+// Lista de archivos del directorio GCODE_DIR (maximo 64)
+#define MAX_FILES 64
+static char* g_files[MAX_FILES];
+static int g_file_count = 0;
 
-// Menu handler declarations
-void menu_handle_home_axes(void);
-void menu_handle_set_origin(void);
-void menu_handle_load_file(void);
-void menu_handle_status(void);
-void menu_handle_config(void);
-void menu_handle_exit(void);
+// Nombres y punteros de configuracion por eje (escalable a mas ejes anadiendo entradas)
+#define N_AXES_CONFIG 3
+static const char* g_axis_names[N_AXES_CONFIG] = { "X", "Y", "Z" };
 
-// Main menu items - using function pointers from above declarations
-// Visibility is controlled by the menu system based on config flags
-MenuItem g_main_items[] = {
-    {"Home Axes",       menu_handle_home_axes,     true},
-    {"Set Origin",      menu_handle_set_origin,    true},
-    {"Load NC File",    menu_handle_load_file,     true},
-    {"Status",          menu_handle_status,        true},
-    {"Config",          menu_handle_config,        true},
-    {"Exit",            menu_handle_exit,          true}
-};
+static float* axis_steps_ptr(int axis) {
+    switch (axis) {
+        case 0: return &cnf.x_steps_per_mm;
+        case 1: return &cnf.y_steps_per_mm;
+        default: return &cnf.z_steps_per_mm;
+    }
+}
 
-// Menu state - initialized in menu_init()
-Menu g_menu;
-bool g_menu_running = false;
+static float* axis_travel_ptr(int axis) {
+    switch (axis) {
+        case 0: return &cnf.x_max_travel;
+        case 1: return &cnf.y_max_travel;
+        default: return &cnf.z_max_travel;
+    }
+}
 
-// Submenu files items
-MenuItem g_files_items[] = {
-    {"gcode_drilling.txt",   nullptr, true},
-    {"gcode_traces_cutting.txt", nullptr, true},
-    {"gcode_all_traces_v2.txt", nullptr, true},
-    {"gcode_bottom_layer.txt", nullptr, true},
-    {"Back",                nullptr, true}
-};
+static void trim_newline(char* s) {
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' ||
+                     s[n - 1] == ' '  || s[n - 1] == '\t')) {
+        s[--n] = '\0';
+    }
+}
 
-// Submenu axes items
-MenuItem g_axes_items[] = {
-    {"X Axis",      nullptr, true},
-    {"Y Axis",      nullptr, true},
-    {"Z Axis",      nullptr, true},
-    {"Back",        nullptr, true}
-};
+// Lee una linea de stdin. Devuelve false si no hay entrada (EOF).
+static bool read_line(const char* prompt, char* buf, size_t size) {
+    printf("%s", prompt);
+    fflush(stdout);
+    if (!fgets(buf, (int)size, stdin)) {
+        buf[0] = '\0';
+        return false;
+    }
+    trim_newline(buf);
+    return true;
+}
 
-// Submenu feedrate items
-MenuItem g_feedrate_items[] = {
-    {"100 mm/min",   nullptr, true},
-    {"500 mm/min",   nullptr, true},
-    {"1000 mm/min",  nullptr, true},
-    {"2000 mm/min",  nullptr, true},
-    {"Back",         nullptr, true}
-};
+static bool ask_float(const char* prompt, float current, float* result) {
+    char buf[64];
+    if (!read_line(prompt, buf, sizeof(buf))) return false;
+    if (buf[0] == '\0') {
+        *result = current;  // Enter mantiene el valor actual
+        return true;
+    }
+    char* end = NULL;
+    float v = strtof(buf, &end);
+    if (end == buf || v <= 0.0f) {
+        printf("Valor invalido. Se mantiene %.3f\n", current);
+        return false;
+    }
+    *result = v;
+    return true;
+}
 
-// File list from nc_files directory
-const char* g_file_list[] = {
-    "gcode_drilling.txt",
-    "gcode_traces_cutting.txt",
-    "gcode_all_traces_v2.txt",
-    "gcode_all_traces_v3.txt",
-    "gcode_bottom_layer.txt",
-    "gcode_bottom_layer_v2.txt",
-    "gcode_bottom_layer_v3.txt",
-    "gcode_traces_cutting_v2.txt",
-    "gcode_traces_cutting_v3.txt",
-    "Back"
-};
+static int ask_int(const char* prompt, int current) {
+    char buf[64];
+    if (!read_line(prompt, buf, sizeof(buf))) return current;
+    if (buf[0] == '\0') return current;
+    char* end = NULL;
+    long v = strtol(buf, &end, 10);
+    if (end == buf) return current;
+    return (int)v;
+}
+
+// --- Lista de archivos G-code ------------------------------------------------
+
+static bool has_gcode_extension(const char* name) {
+    const char* dot = strrchr(name, '.');
+    if (!dot) return false;
+    static const char* exts[] = { ".txt", ".nc", ".gcode", ".ngc", ".tap" };
+    for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+        if (strcasecmp(dot, exts[i]) == 0) return true;
+    }
+    return false;
+}
+
+static int cmp_files(const void* a, const void* b) {
+    return strcasecmp(*(const char* const*)a, *(const char* const*)b);
+}
+
+static void free_file_list(void) {
+    for (int i = 0; i < g_file_count; i++) {
+        free(g_files[i]);
+        g_files[i] = NULL;
+    }
+    g_file_count = 0;
+}
+
+static void scan_gcode_files(void) {
+    free_file_list();
+
+    DIR* dir = opendir(GCODE_DIR);
+    if (!dir) {
+        printf("No se puede abrir el directorio %s\n", GCODE_DIR);
+        return;
+    }
+    struct dirent* ent;
+    while ((ent = readdir(dir)) != NULL && g_file_count < MAX_FILES) {
+        if (ent->d_name[0] == '.') continue;
+        if (!has_gcode_extension(ent->d_name)) continue;
+        g_files[g_file_count] = strdup(ent->d_name);
+        if (g_files[g_file_count]) g_file_count++;
+    }
+    closedir(dir);
+
+    qsort(g_files, (size_t)g_file_count, sizeof(char*), cmp_files);
+}
+
+// --- Pantallas y acciones ----------------------------------------------------
+
+static void sync_parser_to_stepper(void) {
+    CncPosition p = stepper_get_position();
+    gcode_parser_set_position(p.x, p.y, p.z);
+}
+
+static void show_status(void) {
+    CncPosition p = stepper_get_position();
+    printf("\n--- ESTADO CNC ---\n");
+    printf("Posicion: X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
+    printf("Feed por defecto: %.1f mm/min | Override: %d%%\n",
+           cnf.default_feed, stepper_get_feed_override());
+    printf("Pasos/mm: X=%.1f Y=%.1f Z=%.1f\n",
+           cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
+    printf("Recorridos: X=%.1f Y=%.1f Z=%.1f mm\n",
+           cnf.x_max_travel, cnf.y_max_travel, cnf.z_max_travel);
+    printf("Finales de carrera (MIN/MAX):\n");
+    for (int a = 0; a < N_AXES_CONFIG; a++) {
+        printf("  %s: min=%s max=%s\n", g_axis_names[a],
+               limits_min_triggered(a) ? "TRIG" : "ok",
+               limits_max_triggered(a) ? "TRIG" : "ok");
+    }
+    app_refresh_display();
+}
+
+static void action_home_all(void) {
+    printf("Haciendo homing de todos los ejes...\n");
+    limits_home_all();
+    stepper_set_position(0, 0, 0);
+    sync_parser_to_stepper();
+    printf("Homing terminado. Origen en X0 Y0 Z0.\n");
+    app_refresh_display();
+}
+
+static void action_home_axis(void) {
+    int a = ask_int("Eje a homing (0=X, 1=Y, 2=Z): ", -1);
+    if (a < 0 || a >= N_AXES_CONFIG) {
+        printf("Eje invalido.\n");
+        return;
+    }
+    printf("Homing eje %s...\n", g_axis_names[a]);
+    bool ok = limits_homming_axis(a);
+    CncPosition p = stepper_get_position();
+    switch (a) {
+        case 0: p.x = 0; break;
+        case 1: p.y = 0; break;
+        default: p.z = 0; break;
+    }
+    stepper_set_position(p.x, p.y, p.z);
+    sync_parser_to_stepper();
+    printf("Homing eje %s: %s\n", g_axis_names[a], ok ? "OK" : "TIMEOUT");
+    app_refresh_display();
+}
+
+static void action_jog(void) {
+    CncPosition p = stepper_get_position();
+    printf("Posicion actual: X=%.2f Y=%.2f Z=%.2f mm\n", p.x, p.y, p.z);
+
+    int a = ask_int("Eje (0=X, 1=Y, 2=Z): ", -1);
+    if (a < 0 || a >= N_AXES_CONFIG) {
+        printf("Eje invalido.\n");
+        return;
+    }
+    char buf[64];
+    if (!read_line("Distancia en mm (negativo = retroceder): ", buf, sizeof(buf))) return;
+    char* end = NULL;
+    float dist = strtof(buf, &end);
+    if (end == buf || dist == 0.0f) {
+        printf("Distancia invalida.\n");
+        return;
+    }
+
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    switch (a) {
+        case 0: dx = dist; break;
+        case 1: dy = dist; break;
+        default: dz = dist; break;
+    }
+    stepper_move_linear_mm(dx, dy, dz, cnf.default_feed);
+    sync_parser_to_stepper();
+
+    p = stepper_get_position();
+    printf("Posicion nueva: X=%.2f Y=%.2f Z=%.2f mm\n", p.x, p.y, p.z);
+    app_refresh_display();
+}
+
+static void action_set_origin(void) {
+    printf("Fijando origen de trabajo en la posicion actual (0,0,0)...\n");
+    stepper_set_position(0, 0, 0);
+    sync_parser_to_stepper();
+    printf("Origen fijado.\n");
+    app_refresh_display();
+}
+
+static void action_goto_origin(void) {
+    CncPosition p = stepper_get_position();
+    printf("Yendo a X0 Y0 Z0 desde X=%.2f Y=%.2f Z=%.2f...\n", p.x, p.y, p.z);
+    stepper_move_linear_mm(-p.x, -p.y, -p.z, cnf.default_feed);
+    sync_parser_to_stepper();
+    printf("En origen.\n");
+    app_refresh_display();
+}
+
+static void action_run_file(void) {
+    scan_gcode_files();
+    if (g_file_count == 0) {
+        printf("Sin archivos G-code en %s\n", GCODE_DIR);
+        return;
+    }
+    printf("\nArchivos en %s:\n", GCODE_DIR);
+    for (int i = 0; i < g_file_count; i++) {
+        printf("  %2d) %s\n", i + 1, g_files[i]);
+    }
+    int idx = ask_int("Numero de archivo a ejecutar (0 = cancelar): ", 0);
+    if (idx < 1 || idx > g_file_count) {
+        printf("Cancelado.\n");
+        return;
+    }
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s%s", GCODE_DIR, g_files[idx - 1]);
+    printf("Ejecutando %s ...\n", path);
+    app_refresh_display();
+
+    bool ok = gcode_parser_process_file(path);
+    sync_parser_to_stepper();
+    printf("Archivo %s: %s\n", g_files[idx - 1], ok ? "OK" : "con errores");
+    app_refresh_display();
+}
+
+static void action_limits(void) {
+    printf("\n--- FINALES DE CARRERA ---\n");
+    for (int a = 0; a < N_AXES_CONFIG; a++) {
+        printf("  %s: min=%s (GPIO%s) max=%s (GPIO%s)\n",
+               g_axis_names[a],
+               limits_min_triggered(a) ? "TRIG" : "ok",
+               a == 0 ? "4" : (a == 1 ? "25" : "13"),
+               limits_max_triggered(a) ? "TRIG" : "ok",
+               a == 0 ? "18" : (a == 1 ? "27" : "16"));
+    }
+}
+
+static void config_edit_axis_value(const char* title, float* (*ptr_fn)(int)) {
+    printf("\n--- %s ---\n", title);
+    for (int a = 0; a < N_AXES_CONFIG; a++) {
+        printf("  %s = %.3f\n", g_axis_names[a], *ptr_fn(a));
+    }
+    int a = ask_int("Eje (0=X, 1=Y, 2=Z): ", -1);
+    if (a < 0 || a >= N_AXES_CONFIG) {
+        printf("Eje invalido.\n");
+        return;
+    }
+    float* field = ptr_fn(a);
+    float v;
+    char prompt[64];
+    snprintf(prompt, sizeof(prompt), "Nuevo valor para %s (Enter = %.3f): ", g_axis_names[a], *field);
+    if (ask_float(prompt, *field, &v)) {
+        if (v > 0.0f) {
+            *field = v;
+            printf("%s actualizado a %.3f\n", g_axis_names[a], v);
+            if (strcmp(title, "PASOS POR MM") == 0) {
+                // Recalcular pasos internos manteniendo posicion en mm actual.
+                CncPosition p = stepper_get_position();
+                stepper_set_position(p.x, p.y, p.z);
+            }
+        }
+    }
+    app_refresh_display();
+}
+
+static void action_config(void) {
+    bool back = false;
+    while (!back && g_menu_running) {
+        printf("\n--- CONFIGURACION ---\n");
+        printf(" 1) Pasos/mm por eje\n");
+        printf(" 2) Recorrido maximo por eje (mm)\n");
+        printf(" 3) Feed por defecto (%.1f mm/min)\n", cnf.default_feed);
+        printf(" 4) Feed override (actual %d%%)\n", stepper_get_feed_override());
+        printf(" 0) Volver\n");
+
+        char buf[32];
+        if (!read_line("Opcion: ", buf, sizeof(buf))) return;
+        int opt = atoi(buf);
+        switch (opt) {
+            case 1:
+                config_edit_axis_value("PASOS POR MM", axis_steps_ptr);
+                break;
+            case 2:
+                config_edit_axis_value("RECORRIDO MAXIMO", axis_travel_ptr);
+                break;
+            case 3: {
+                float v;
+                if (ask_float("Nuevo feed por defecto (mm/min): ", cnf.default_feed, &v)) {
+                    cnf.default_feed = v;
+                    stepper_set_feed_rate(v);
+                    printf("Feed por defecto: %.1f mm/min\n", v);
+                }
+                break;
+            }
+            case 4: {
+                printf(" 1) 50%%  2) 100%%  3) 150%%  4) Otro\n");
+                int p = ask_int("Opcion: ", 2);
+                int pct = 100;
+                if (p == 1) pct = 50;
+                else if (p == 2) pct = 100;
+                else if (p == 3) pct = 150;
+                else if (p == 4) pct = ask_int("Porcentaje (10-200): ", 100);
+                stepper_set_feed_override(pct);
+                printf("Feed override: %d%%\n", stepper_get_feed_override());
+                app_refresh_display();
+                break;
+            }
+            case 0:
+                back = true;
+                break;
+            default:
+                printf("Opcion invalida.\n");
+                break;
+        }
+    }
+}
+
+static void print_main_menu(void) {
+    CncPosition p = stepper_get_position();
+    printf("\n=============================================\n");
+    printf(" CNC CONTROLLER %s\n", VERSION);
+    printf("=============================================\n");
+    printf(" X:%9.2f  Y:%9.2f  Z:%9.2f mm\n", p.x, p.y, p.z);
+    printf(" Estado: %s | Feed override: %d%%\n",
+           stepper_any_moving() ? "MOVING" : "IDLE", stepper_get_feed_override());
+    printf("---------------------------------------------\n");
+    printf(" 1) Estado / posicion (X, Y, Z)\n");
+    printf(" 2) Home todos los ejes\n");
+    printf(" 3) Home de un eje (X/Y/Z)\n");
+    printf(" 4) Jog manual (mover un eje +/- mm)\n");
+    printf(" 5) Fijar origen de trabajo (Set Origin)\n");
+    printf(" 6) Ir al origen (X0 Y0 Z0)\n");
+    printf(" 7) Listar / ejecutar archivo G-code\n");
+    printf(" 8) Configuracion (pasos/mm, recorridos, feed)\n");
+    printf(" 9) Finales de carrera\n");
+    printf(" 0) Salir (apagar motores)\n");
+    printf("---------------------------------------------\n");
+}
 
 void menu_init(void) {
-    // Asignar la tabla de items real al menu principal
-    g_menu.title = "CNC Controller";
-    g_menu.items = g_main_items;
-    g_menu.count = (int)(sizeof(g_main_items) / sizeof(g_main_items[0]));
-    g_menu.selected = 0;
-    printf("Menu system initialized (%d items)\n", g_menu.count);
-}
-
-void menu_draw_main(void) {
-    oled.clear();
-    // Draw menu items using OLED print
-    oled.print("CNC Controller Menu", 0, 0);
-    for (int i = 0; i < g_menu.count; i++) {
-        oled.print(i == g_menu.selected ? "> " : "  ", 0, i * 8 + 16);
-        oled.print(g_menu.items[i].label, 8, i * 8 + 16);
-    }
-    oled.update();
-}
-
-void menu_draw_submenu(const char** items, int count, int selected) {
-    oled.clear();
-    for (int i = 0; i < count; i++) {
-        oled.print(i == selected ? "> " : "  ", 0, i * 8);
-        oled.print(items[i], 8, i * 8);
-    }
-    oled.update();
-}
-
-void menu_handle_selection(int item_id) {
-    if (item_id < 0 || item_id >= g_menu.count) return;
-    
-    MenuItem* item = &g_menu.items[item_id];
-    
-    if (!item->enabled) return;
-    
-    printf("Menu selection: %s\n", item->label);
-    
-    if (item->action) {
-        item->action();
-    }
-    // After action, redraw menu
-    menu_draw_main();
+    g_menu_running = false;
+    printf("Menu de consola inicializado. Directorio G-code: %s\n", GCODE_DIR);
 }
 
 void menu_run(void) {
     g_menu_running = true;
-    
-    while (g_menu_running) {
-        menu_draw_main();
-        
-        // Read input - in real implementation this would read from GPIO
-        // For now, simulate with keyboard
-        int ch = getchar();
-        
-        switch (ch) {
-            case 'w': // Up
-            case 'K': // Up (alternative)
-                if (g_menu.selected > 0) {
-                    g_menu.selected--;
-                }
-                break;
-            case 's': // Down
-            case 'J': // Down (alternative)
-                if (g_menu.selected < g_menu.count - 1) {
-                    g_menu.selected++;
-                }
-                break;
-            case '\n': // Enter
-            case ' ': // Select
-                menu_handle_selection(g_menu.selected);
-                break;
-            case 27: // Esc
-                g_menu_running = false;
-                break;
-        }
-    }
-    
-    printf("Menu exited\n");
-}
+    char buf[32];
 
-void menu_set_enabled(const char* label, bool enabled) {
-    for (int i = 0; i < g_menu.count; i++) {
-        if (strcmp(g_menu.items[i].label, label) == 0) {
-            g_menu.items[i].enabled = enabled;
+    while (g_menu_running) {
+        app_refresh_display();
+        print_main_menu();
+        if (!read_line("CNC> ", buf, sizeof(buf))) {
+            printf("\nFin de entrada (EOF). Saliendo del menu.\n");
+            g_menu_running = false;
             break;
         }
-    }
-}
+        if (buf[0] == '\0') continue;
 
-int menu_get_selected(void) {
-    return g_menu.selected;
-}
-
-void menu_show_message(const char* message) {
-    oled.clear();
-    oled.print(message, 0, 20);
-    oled.update();
-}
-
-void menu_show_files_submenu(void) {
-    menu_draw_submenu(g_file_list, sizeof(g_file_list)/sizeof(const char*), g_menu.selected);
-}
-
-void menu_show_axes_submenu(void) {
-    menu_draw_submenu((const char**)g_axes_items, sizeof(g_axes_items)/sizeof(MenuItem), g_menu.selected);
-}
-
-void menu_show_feedrate_submenu(void) {
-    menu_draw_submenu((const char**)g_feedrate_items, sizeof(g_feedrate_items)/sizeof(MenuItem), g_menu.selected);
-}
-
-int menu_process_input(int input) {
-    // Process GPIO input or keyboard
-    switch (input) {
-        case 1: // Up
-            if (g_menu.selected > 0) {
-                g_menu.selected--;
-                return 1;
+        int opt = atoi(buf);
+        switch (opt) {
+            case 1: show_status(); break;
+            case 2: action_home_all(); break;
+            case 3: action_home_axis(); break;
+            case 4: action_jog(); break;
+            case 5: action_set_origin(); break;
+            case 6: action_goto_origin(); break;
+            case 7: action_run_file(); break;
+            case 8: action_config(); break;
+            case 9: action_limits(); break;
+            case 0: {
+                printf("Saliendo. Apagando motores...\n");
+                if (g_current_file) {
+                    fclose(g_current_file);
+                    g_current_file = NULL;
+                }
+                stepper_set_enable(false);
+                oled.clear();
+                oled.update();
+                g_menu_running = false;
+                break;
             }
-            return 0;
-        case 2: // Down
-            if (g_menu.selected < g_menu.count - 1) {
-                g_menu.selected++;
-                return 1;
-            }
-            return 0;
-        case 3: // Select/Enter
-            menu_handle_selection(g_menu.selected);
-            return 1;
-        case 4: // Back/Escape
-            return -1; // Signal to exit submenu
-        default:
-            return 0;
+            default:
+                printf("Opcion invalida. Elija 0-9.\n");
+                break;
+        }
     }
 }
 
@@ -232,100 +433,6 @@ void menu_set_running(bool running) {
 
 void menu_cleanup(void) {
     g_menu_running = false;
+    free_file_list();
     printf("Menu cleanup\n");
-}
-
-// Menu handler definitions - must come after g_main_items is defined
-void menu_handle_home_axes(void) {
-    printf("Homing all axes...\n");
-    limits_home_all();
-    oled.clear();
-    oled.print("Homing complete", 0, 20);
-    oled.update();
-    bcm2835_delay(1000);
-    menu_draw_main();
-}
-
-void menu_handle_set_origin(void) {
-    printf("Setting origin at current position\n");
-    gcode_parser_set_position(0, 0, 0);
-    oled.clear();
-    oled.print("Origin set at 0,0,0", 0, 20);
-    oled.update();
-    bcm2835_delay(1000);
-    menu_draw_main();
-}
-
-void menu_handle_load_file(void) {
-    printf("Loading NC file...\n");
-    menu_show_files_submenu();
-    
-    // In real implementation, would wait for file selection
-    // For now, just load the first file
-    // gcode_parser_process_file("nc_files/gcode_drilling.txt");
-    
-    oled.clear();
-    oled.print("File loading...", 0, 20);
-    oled.update();
-    bcm2835_delay(1000);
-    menu_draw_main();
-}
-
-void menu_handle_status(void) {
-    char buf[32];
-    
-    // Get position from gcode parser
-    float x, y, z;
-    gcode_parser_get_position(&x, &y, &z);
-    
-    oled.clear();
-    oled.print("X:", 0, 0);
-    snprintf(buf, sizeof(buf), "%.1f", x);
-    oled.print(buf, 20, 0);
-    
-    oled.print("Y:", 0, 8);
-    snprintf(buf, sizeof(buf), "%.1f", y);
-    oled.print(buf, 20, 8);
-    
-    oled.print("Z:", 0, 16);
-    snprintf(buf, sizeof(buf), "%.1f", z);
-    oled.print(buf, 20, 16);
-    
-    // Show status
-    snprintf(buf, sizeof(buf), "Status: %s", 
-        stepper_any_moving() ? "MOVING" : "IDLE");
-    oled.print(buf, 0, 32);
-    
-    // Show limit status
-    bool min_x = limits_min_triggered(0);
-    bool max_x = limits_max_triggered(0);
-    oled.print(min_x ? "X-min TRIG" : "X-min OK", 0, 40);
-    oled.print(max_x ? "X-max TRIG" : "X-max OK", 0, 48);
-    
-    oled.update();
-    
-    bcm2835_delay(2000);
-    menu_draw_main();
-}
-
-void menu_handle_config(void) {
-    printf("Config menu - not fully implemented\n");
-    oled.clear();
-    oled.print("Config menu", 0, 20);
-    oled.update();
-    bcm2835_delay(1000);
-    menu_draw_main();
-}
-
-void menu_handle_exit(void) {
-    printf("Exiting...\n");
-    g_menu_running = false;
-    if (g_current_file) {
-        fclose(g_current_file);
-        g_current_file = nullptr;
-    }
-    stepper_set_enable(false);
-    oled.clear();
-    oled.update();
-    bcm2835_close();
 }

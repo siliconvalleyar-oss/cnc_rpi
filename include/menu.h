@@ -8,79 +8,20 @@
 #include "cnc_limits.h"
 #include "gcode.h"
 
-// Menu item structure
-typedef struct {
-    const char* label;
-    void (*action)(void);
-    bool enabled;
-} MenuItem;
-
-// Main menu structure
-typedef struct {
-    const char* title;
-    MenuItem* items;
-    int count;
-    int selected;
-} Menu;
-
-// Main menu items
-enum MainMenuItems {
-    MENU_HOME_AXES,
-    MENU_SET_ORIGIN,
-    MENU_LOAD_FILE,
-    MENU_STATUS,
-    MENU_CONFIG,
-    MENU_EXIT
-};
-
-// Submenu configurations
-enum SubMenuIds {
-    SUBMENU_FILES,
-    SUBMENU_AXES,
-    SUBMENU_FEEDRATE
-};
-
-// Initialize menu system
+// Inicializa el sistema de menu de consola.
 void menu_init(void);
 
-// Draw main menu
-void menu_draw_main(void);
-
-// Draw submenu
-void menu_draw_submenu(enum SubMenuIds id);
-
-// Handle menu selection
-void menu_handle_selection(int item_id);
-
-// Run main menu loop
+// Ejecuta el bucle del menu de consola hasta que el usuario elija Salir.
 void menu_run(void);
 
-// Set menu item enabled
-void menu_set_enabled(const char* label, bool enabled);
-
-// Get current menu state
-int menu_get_selected(void);
-
-// Show message on OLED
-void menu_show_message(const char* message);
-
-// Show file list submenu
-void menu_show_files_submenu(void);
-
-// Show axes config submenu
-void menu_show_axes_submenu(void);
-
-// Show feedrate submenu
-void menu_show_feedrate_submenu(void);
-
-// Process menu input (encoder/button)
-int menu_process_input(int input);
-
-// Cleanup menu
-void menu_cleanup(void);
-
-// Check/set whether the menu loop is running
+// Consulta / cambia el estado de ejecucion del menu.
 bool menu_is_running(void);
 void menu_set_running(bool running);
+
+// Limpieza (deja el menu detenido).
+void menu_cleanup(void);
+
+// Refresca el OLED con la posicion X/Y/Z (definido en main.cpp).
+void app_refresh_display(void);
 
 #endif // _MENU_H_
