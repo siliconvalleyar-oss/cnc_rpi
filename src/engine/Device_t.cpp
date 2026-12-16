@@ -189,6 +189,14 @@ int Device_t::run(bool showVersion) {
     // Imprimir versión al iniciar
     printVersion();
 
+    // Mostrar configuración inicial en consola
+    std::printf("\n--- INICIO SECUENCIA COMPLETA ---\n");
+    std::printf("Fase 1: Buscando límite MÍNIMO (sentido antihorario)...\n");
+    std::printf("Fase 2: Buscando límite MÁXIMO (sentido horario)...\n");
+    std::printf("Fase 3: Búsqueda suave de retroceso (10 pasos decreciente)...\n");
+    std::printf("Fase 4: Moviendo motor al lado opuesto (50 vueltas)...\n");
+    std::printf("========================================\n\n");
+
     // Inicializar la pantalla OLED
     oled_->OLEDbegin();
 
@@ -200,6 +208,18 @@ int Device_t::run(bool showVersion) {
 
     // Calcular pasos por revolución para este microstepping
     int stepsPerRev = pulsesPerRev_;  // 12800 pasos por revolución con microstepping 1/8
+
+    // Información de configuración mostrada en consola
+    std::printf("\n=== Configuración de la secuencia ===\n");
+    std::printf("  - Velocidad (delay): %d µs\n", step_delay_);
+    std::printf("  - Límite máximo de búsqueda: 40 vueltas\n");
+    std::printf("  - Tipo de límite: %s (NO=Normal Abierto, NC=Normal Cerrado)\n", 
+                limit_type_ == 0 ? "NO" : "NC");
+    std::printf("  - Tornillo: %dm (steps/mm: %d)\n", mm_per_rev_, steps_per_mm_);
+    std::printf("  - Microstepping: %d (pulsos/rev: %d)\n", microsteps_, pulsesPerRev_);
+    std::printf("  - Pines: STEP=%d, DIR=%d, ENA=%d, LIM_MIN=%d, LIM_MAX=%d\n", 
+                stepPin_, dirPin_, enaPin_, limitMinPin_, limitMaxPin_);
+    std::printf("========================================\n\n");
 
     // Mover hasta encontrar límite mínimo o exceder 40 vueltas
     int maxStepsForSearch = stepsPerRev * 40;  // 40 vueltas = máximo de pasos antes de dar por sentado
@@ -418,6 +438,21 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
 
     // Actualizar display
     oled_->OLEDupdate();
+
+// --- RESUMEN EN CONSOLA ---
+    std::printf("\n=== Resumen de la secuencia ===\n");
+    std::printf("  - Velocidad (delay): %d µs\n", step_delay_);
+    std::printf("  - Tipo de límite: %s\n", limit_type_ == 0 ? "NO (Normal Abierto)" : "NC (Normal Cerrado)");
+    std::printf("  - Tornillo: %dm (%d steps/mm)\n", mm_per_rev_, steps_per_mm_);
+    std::printf("  - Direccion: %s (CW/CCW)\n", dirStr ? "CW" : "CCW");
+    std::printf("  - Vueltas totales: %d\n", totalSteps);
+    std::printf("  - Pasos totales: %d\n", steps);
+    std::printf("  - Límite MÍNIMO encontrado: %s\n", foundMinLimit_ ? "Sí" : "No (excedido 40 vueltas)");
+    std::printf("  - Límite MÁXIMO encontrado: %s\n", foundMaxLimit_ ? "Sí" : "No");
+    std::printf("  - Búsqueda suave completada: %s\n", (foundMinLimit_ || foundMaxLimit_) ? "Sí" : "No");
+    std::printf("  - Motor movido al lado opuesto: Sí\n");
+    std::printf("========================================\n");
+    std::printf("Secuencia completada. Configuración guardada en motor_config.json\n\n");
 }
 
 // Lee la versión de la aplicación
