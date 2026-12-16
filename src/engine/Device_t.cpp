@@ -69,7 +69,10 @@ Device_t::Device_t()
       dirPin_(DIR_PIN),
       enaPin_(ENA_PIN),
       limitMinPin_(LIMIT_MIN_PIN),
-      limitMaxPin_(LIMIT_MAX_PIN)
+      limitMaxPin_(LIMIT_MAX_PIN),
+      // Configuración de tornillo/correa
+      mm_per_rev_(8),        // Por defecto: tornillo de 8mm
+      steps_per_mm_(1600)   // 12800 pasos / 8mm = 1600 pasos/mm
 {
     // Inicializar la librería bcm2835
     if (!bcm2835_init()) {
@@ -336,6 +339,9 @@ int Device_t::run(bool showVersion) {
     // Cerrar librería bcm2835 y liberar recursos
     bcm2835_close();
 
+    // Guardar configuración en archivo JSON al final de la secuencia
+    saveConfigJson("motor_config.json");
+
     std::printf("Secuencia finalizada y pines liberados.\n");
 
     return 0;
@@ -360,11 +366,11 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Limpiar buffer
     oled_->OLEDclearBuffer();
 
-    // Título - tamaño 2 para mejor legibilidad
+    // Título - tamaño 2 para mejor legibilidad (máx 12 chars en width 128)
     oled_->setTextColor(WHITE);
     oled_->setTextSize(2);
     oled_->setCursor(0, 0);
-    oled_->print("CNC Controller");
+    oled_->print("CNC v1.0.0");  // 9 chars, cabe perfecto
 
     // Dirección
     oled_->setCursor(0, 20);
@@ -412,6 +418,8 @@ void Device_t::saveConfigJson(const std::string& filename) {
     // Parámetros del motor
     config["pulses_per_rev"] = pulsesPerRev_;
     config["microsteps"] = microsteps_;
+    config["mm_per_rev"] = mm_per_rev_;  // 8 para tornillo de 8mm, 40 para correa GT2
+    config["steps_per_mm"] = steps_per_mm_;  // Pasos por milímetro
     config["step_pin"] = stepPin_;
     config["dir_pin"] = dirPin_;
     config["ena_pin"] = enaPin_;
@@ -499,6 +507,18 @@ bool Device_t::loadConfigJson(const std::string& filename) {
         if (config.contains("ena_pin")) {
             enaPin_ = config["ena_pin"].get<int>();
             std::printf("Cargado ena_pin: %d\n", enaPin_);
+        }
+
+        if (config.contains("mm_per_rev")) {
+            mm_per_rev_ = config["mm_per_rev"].get<int>();
+            std::printf("Cargado mm_per_rev: %d\n", mm_per_rev_);
+            // Actualizar steps_per_mm_ basado en el nuevo mm_per_rev
+            steps_per_mm_ = pulsesPerRev_ / mm_per_rev_;
+        }
+
+        if (config.contains("steps_per_mm")) {
+            steps_per_mm_ = config["steps_per_mm"].get<int>();
+            std::printf("Cargado steps_per_mm: %d\n", steps_per_mm_);
         }
 
         if (config.contains("limit_min_pin")) {

@@ -209,6 +209,12 @@ private:
     /** @brief Microstepping configurado (1, 2, 4, 8, etc.). */
     int microsteps_;
 
+    /** @brief Milímetros por revolución (8 para tornillo de 8mm, 40 para correa GT2 con polea de 20 dientes). */
+    int mm_per_rev_;
+
+    /** @brief Pasos por milímetro (calculado automáticamente o configurado). */
+    int steps_per_mm_;
+
     /** @brief Pines GPIO configurados. */
     int stepPin_;
     int dirPin_;
