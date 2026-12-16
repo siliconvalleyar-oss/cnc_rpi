@@ -325,31 +325,23 @@ int Device_t::run(bool showVersion) {
         std::printf("Movimiento opposite completado o interrumpido.\n");
     }
 
-    // Actualizar conteo total de revoluciones
-    totalRevolutions_ = stepsTaken_ / stepsPerRev;
+    // Guardar estado actual de revoluciones antes de limpiar
 
-    // --- Mostrar información en la pantalla OLED y guardar configuración ---
-    std::printf("\n=== Información de la secuencia ===\n");
-    std::printf("Vueltas totales registradas: %d vueltas completas + %d pasos parciales\n",
-                totalRevolutions_, stepsTaken_ % stepsPerRev);
-    std::printf("Límite MÍNIMO encontrado: %s\n", foundMin ? "Sí" : "No (excedido 40 vueltas)");
-    std::printf("Límite MÁXIMO encontrado: %s\n", foundMaxLimit_ ? "Sí" : "No");
-    std::printf("Búsqueda suave completada: %s\n", (foundMin || foundMaxLimit_) ? "Sí" : "No");
-    std::printf("Motor movido al lado opuesto: Sí\n");
+    // --- LIMPIEZA FINAL: Deshabilitar motor y cerrar GPIO ---
+    std::printf("Limpiando pines GPIO y deshabilitando motor...\n");
 
-    // Mostrar en display OLED
-    drawMotorInfo(stepsTaken_, direction_, totalRevolutions_);
+    // Asegurar que el motor esté deshabilitado (ENA HIGH = desactivado)
+    bcm2835_gpio_write(enaPin_, HIGH);
 
-    std::printf("Pantalla OLED actualizada con la información de la secuencia.\n");
-    std::printf("Vueltas totales: %d\n", totalRevolutions_);
+    // Cerrar librería bcm2835 y liberar recursos
+    bcm2835_close();
 
-    // Guardar configuración en archivo JSON
-    saveConfigJson("motor_config.json");
-
-    std::printf("=== Secuencia completada ===\n");
+    std::printf("Secuencia finalizada y pines liberados.\n");
 
     return 0;
 }
+
+// Implementación de fillWhite: enciende todos los píxeles de la pantalla para validar Display
 
 // Dibuja la información del motor en la pantalla OLED
 void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
