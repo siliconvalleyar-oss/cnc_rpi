@@ -35,6 +35,8 @@
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
+#include <chrono>
+#include <thread>
 #include <fstream>
 #include <sstream>
 #include <iomanip>
@@ -524,6 +526,34 @@ int Device_t::fillWhite() {
     // Mantener visible 3 segundos
     delay(3000);
     return 0;
+}
+
+// Motor continuo: gira back-and-forth cada 3 segundos
+void Device_t::runBackAndForth() {
+    std::printf("Iniciando rotaci\\u00f3n continua back-and-forth cada 3 segundos...\\n");
+
+    bool currentDirection = true;  // empezar en un sentido
+
+    while (true) {
+        // Mover en el sentido actual
+        std::printf("Girando %s...\\n", currentDirection ? "sentido horario" : "sentido antihorario");
+        moveMotor(currentDirection, pulsesPerRev_ / 4);  // 1/4 revoluci\\u00f3n
+        std::printf("Vueltas: %d\\n", stepsTaken_);
+
+        // Esperar 3 segundos
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+
+        // Cambiar de direcci\\u00f3n para la pr\\u00f3xima iteraci\\u00f3n
+        currentDirection = !currentDirection;
+
+        // Mover en el nuevo sentido
+        std::printf("Girando %s...\\n", currentDirection ? "sentido horario" : "sentido antihorario");
+        moveMotor(currentDirection, pulsesPerRev_ / 4);  // 1/4 revoluci\\u00f3n
+        std::printf("Vueltas: %d\\n", stepsTaken_);
+
+        // Esperar 3 segundos
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+    }
 }
 
 // Implementación de loadConfigJson: carga la configuración del motor desde un archivo JSON

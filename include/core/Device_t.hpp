@@ -129,6 +129,13 @@ public:
     bool readLimitMax();
 
     /**
+     * @brief Ejecuta una rotación continua back-and-forth del motor cada 3 segundos.
+     * @details El motor cambia de dirección cada 3 segundos de forma indefinida.
+     * Se puede detener con Ctrl+C.
+     */
+    void runBackAndForth();
+
+    /**
      * @brief Devuelve la versión de la aplicación compilada.
      * @return Cadena con el número de versión.
      */
