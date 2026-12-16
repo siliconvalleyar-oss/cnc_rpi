@@ -195,7 +195,7 @@ private:
     int limit_type_ = 1;  // Default 1=NC por comportamiento observado en GPIO4
 
 /** @brief Delay entre pasos (velocidad): 100-2000 µs, default 500 */
-    int step_delay_;
+    public: int step_delay_;
 
     /** @brief Obtiene el delay actual entre pasos */
     int getStepDelay() const { return step_delay_; }
