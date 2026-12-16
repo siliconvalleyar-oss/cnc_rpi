@@ -34,7 +34,7 @@ TARGET    := App
 BINARY    := $(BIN_DIR)/$(TARGET)
 
 # --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(filter-out $(SRC_DIR)/limits.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
+SRCS := $(filter-out $(SRC_DIR)/limits.cpp $(SRC_DIR)/oled_test.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
 # Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
 
@@ -95,7 +95,7 @@ else
 endif
 
 # --- Objetivos por defecto ---------------------------------------------------
-.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info
+.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test
 
 all: $(BINARY)
 
@@ -114,6 +114,13 @@ $(BINARY): $(OBJS)
 	@echo "Versión: $(VERSION) | Arquitectura: $(ARCH)"
 
 # --- Objetivos auxiliares -----------------------------------------------------
+
+# Prueba aislada del OLED (sin motores, limites ni menu).
+OLED_TEST_BIN := $(BIN_DIR)/oled_test
+oled_test: $(SRC_DIR)/oled_test.cpp $(SRC_DIR)/oled_driver.cpp
+	@mkdir -p $(BIN_DIR)
+	$(CC) -I$(INC_DIR) -I$(INC_DIR)/oled -std=c++17 -Wall -Wextra -O2 $^ -lm -o $(OLED_TEST_BIN)
+	@echo "Compilado: $(OLED_TEST_BIN)"
 
 # Limpia objetos y binario.
 clean:

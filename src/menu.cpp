@@ -86,8 +86,12 @@ const char* g_file_list[] = {
 };
 
 void menu_init(void) {
-    // Menu already initialized with function pointers
-    printf("Menu system initialized\n");
+    // Asignar la tabla de items real al menu principal
+    g_menu.title = "CNC Controller";
+    g_menu.items = g_main_items;
+    g_menu.count = (int)(sizeof(g_main_items) / sizeof(g_main_items[0]));
+    g_menu.selected = 0;
+    printf("Menu system initialized (%d items)\n", g_menu.count);
 }
 
 void menu_draw_main(void) {
@@ -279,24 +283,24 @@ void menu_handle_status(void) {
     snprintf(buf, sizeof(buf), "%.1f", x);
     oled.print(buf, 20, 0);
     
-    oled.print("Y:", 0, 1);
+    oled.print("Y:", 0, 8);
     snprintf(buf, sizeof(buf), "%.1f", y);
-    oled.print(buf, 20, 1);
+    oled.print(buf, 20, 8);
     
-    oled.print("Z:", 0, 2);
+    oled.print("Z:", 0, 16);
     snprintf(buf, sizeof(buf), "%.1f", z);
-    oled.print(buf, 20, 2);
+    oled.print(buf, 20, 16);
     
     // Show status
     snprintf(buf, sizeof(buf), "Status: %s", 
         stepper_any_moving() ? "MOVING" : "IDLE");
-    oled.print(buf, 0, 4);
+    oled.print(buf, 0, 32);
     
     // Show limit status
     bool min_x = limits_min_triggered(0);
     bool max_x = limits_max_triggered(0);
-    oled.print(min_x ? "X-min TRIG" : "X-min OK", 0, 5);
-    oled.print(max_x ? "X-max TRIG" : "X-max OK", 0, 6);
+    oled.print(min_x ? "X-min TRIG" : "X-min OK", 0, 40);
+    oled.print(max_x ? "X-max TRIG" : "X-max OK", 0, 48);
     
     oled.update();
     

@@ -2,11 +2,13 @@
 #define OLED_HPP
 
 #include <cstdint>
+#include <cstddef>
 #include <string>
-#include <vector>
 
 // Dirección I2C típica para SSD1306
 #define OLED_ADDR 0x3C
+// Dispositivo I2C por defecto (Raspberry Pi)
+#define OLED_I2C_DEV "/dev/i2c-1"
 
 // Tamaño del display
 #define OLED_WIDTH 128
@@ -34,151 +36,81 @@
 #define OLED_CMD_COLUMN_ADDR 0x21
 #define OLED_CMD_PAGE_ADDR 0x22
 #define OLED_CMD_DEACTIVATE_SCROLL 0x2E
+#define OLED_CMD_CHARGE_PUMP 0x8D
+#define OLED_CMD_SEGMENT_REMAP 0xA1
+#define OLED_CMD_COM_SCAN_DEC 0xC8
 
 /**
- * Clase para manejar display OLED SSD1306 por I2C
+ * Clase para manejar display OLED SSD1306 por I2C.
+ * Todas las coordenadas de texto son en píxeles (x, y).
+ * Una fila de texto ocupa 8 píxeles de alto y 6 de ancho por carácter
+ * (fuente 5x7 + 1 columna de separación): 21 caracteres x 8 filas.
  */
 class OledDriver {
 private:
-    int i2c_fd;                         // File descriptor para I2C
-    uint8_t buffer[OLED_WIDTH * OLED_PAGES];  // Buffer de pantalla
-    
-    // Fuente para caracteres (5x7)
+    int i2c_fd;                               // Descriptor I2C (abierto en init)
+    uint8_t buffer[OLED_WIDTH * OLED_PAGES];  // Buffer de pantalla (1024 bytes)
+
+    // Fuente ASCII imprimible (32..126), 5 columnas x 7 filas por carácter
     static const uint8_t font5x7[][5];
-    
+
     // Métodos privados
-    void write_command(uint8_t cmd);
-    void write_data(uint8_t data);
-    
+    bool write_command(uint8_t cmd);
+    bool write_data(uint8_t data);
+    bool write_data_block(const uint8_t* data, size_t len);
+    bool write_all(const uint8_t* data, size_t len);
+
 public:
-    /**
-     * Constructor
-     */
     OledDriver();
-    
-    /**
-     * Destructor - cierra el dispositivo I2C
-     */
     ~OledDriver();
-    
-    /**
-     * Inicializa el display OLED
-     * @return true si éxito, false en caso de error
-     */
+
+    // Inicializa el display. Devuelve false si falla I2C o el dispositivo no responde.
     bool init();
-    
-    /**
-     * Limpia el buffer de pantalla
-     */
+
+    // Limpia el buffer de pantalla (no escribe en el hardware hasta update()).
     void clear();
-    
-    /**
-     * Actualiza el display con el contenido del buffer
-     */
+
+    // Envía el buffer completo al display por bloques.
     void update();
-    
-    /**
-     * Dibuja un píxel en el buffer
-     * @param x Coordenada X (0-127)
-     * @param y Coordenada Y (0-63)
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja un píxel en el buffer.
     void draw_pixel(uint8_t x, uint8_t y, bool color = true);
-    
-    /**
-     * Dibuja una línea usando algoritmo de Bresenham
-     * @param x0 Coordenada X inicial
-     * @param y0 Coordenada Y inicial
-     * @param x1 Coordenada X final
-     * @param y1 Coordenada Y final
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja una línea (Bresenham).
     void draw_line(uint8_t x0, uint8_t y0, uint8_t x1, uint8_t y1, bool color = true);
-    
-    /**
-     * Dibuja un rectángulo
-     * @param x Coordenada X superior izquierda
-     * @param y Coordenada Y superior izquierda
-     * @param w Ancho del rectángulo
-     * @param h Alto del rectángulo
-     * @param fill true = relleno, false = solo contorno
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja un rectángulo (relleno o contorno).
     void draw_rect(uint8_t x, uint8_t y, uint8_t w, uint8_t h, bool fill = false, bool color = true);
-    
-    /**
-     * Dibuja un círculo
-     * @param x0 Centro X
-     * @param y0 Centro Y
-     * @param radius Radio
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja un círculo.
     void draw_circle(uint8_t x0, uint8_t y0, uint8_t radius, bool color = true);
-    
-    /**
-     * Dibuja un carácter
-     * @param x Coordenada X
-     * @param y Coordenada Y
-     * @param c Carácter a dibujar
-     * @param size Tamaño (1=normal, 2=grande, etc.)
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja un carácter en (x, y) en píxeles.
     void draw_char(uint8_t x, uint8_t y, char c, uint8_t size = 1, bool color = true);
-    
-    /**
-     * Dibuja un string
-     * @param x Coordenada X
-     * @param y Coordenada Y
-     * @param str String a dibujar
-     * @param size Tamaño (1=normal, 2=grande, etc.)
-     * @param color true = encendido, false = apagado
-     */
+
+    // Dibuja una cadena en (x, y) en píxeles.
     void draw_string(uint8_t x, uint8_t y, const char* str, uint8_t size = 1, bool color = true);
-    
-    /**
-     * Dibuja un string (versión std::string)
-     * @param x Coordenada X
-     * @param y Coordenada Y
-     * @param str String a dibujar
-     * @param size Tamaño (1=normal, 2=grande, etc.)
-     * @param color true = encendido, false = apagado
-     */
     void draw_string(uint8_t x, uint8_t y, const std::string& str, uint8_t size = 1, bool color = true);
 
-    /**
-     * Print a string to the OLED display at the given position
-     * @param str String to print
-     * @param x X coordinate
-     * @param y Y coordinate
-     */
+    // Imprime texto en píxeles (x, y). Añade al buffer; requiere update().
     void print(const char* str, uint8_t x, uint8_t y);
-    
-    /**
-     * Invierte la pantalla
-     * @param invert true = invertir, false = normal
-     */
+
+    // Imprime texto en una fila lógica 0..7 (y = fila * 8).
+    void print_row(const char* str, uint8_t row);
+
+    // Borra solamente una fila lógica 0..7.
+    void clear_row(uint8_t row);
+
+    // Invierte la pantalla.
     void set_invert(bool invert);
-    
-    /**
-     * Ajusta el contraste
-     * @param contrast Valor de contraste (0-255)
-     */
+
+    // Ajusta el contraste (0-255).
     void set_contrast(uint8_t contrast);
-    
-    /**
-     * Enciende/apaga el display
-     * @param on true = encendido, false = apagado
-     */
+
+    // Enciende/apaga el display.
     void set_power(bool on);
-    
-    /**
-     * Obtiene el ancho del display
-     */
+
     uint8_t get_width() const { return OLED_WIDTH; }
-    
-    /**
-     * Obtiene el alto del display
-     */
     uint8_t get_height() const { return OLED_HEIGHT; }
 };
 
