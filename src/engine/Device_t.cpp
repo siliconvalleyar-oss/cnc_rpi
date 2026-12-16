@@ -70,6 +70,7 @@ Device_t::Device_t()
       enaPin_(ENA_PIN),
       limitMinPin_(LIMIT_MIN_PIN),
       limitMaxPin_(LIMIT_MAX_PIN),
+      presented_(false),        // Presentación no mostrada aún
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
       steps_per_mm_(1600)   // 12800 pasos / 8mm = 1600 pasos/mm
@@ -366,24 +367,48 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Limpiar buffer
     oled_->OLEDclearBuffer();
 
-    // Título - tamaño 2 para mejor legibilidad (máx 12 chars en width 128)
+    // --- PANTALLA DE PRESENTACIÓN AL INICIO ---
+    if (!presented_) {
+        presented_ = true;
+        // Título
+        oled_->setTextColor(WHITE);
+        oled_->setTextSize(2);
+        oled_->setCursor(0, 0);
+        oled_->print("CNC v1.0.0");
+
+        // Configuración
+        oled_->setCursor(0, 20);
+        oled_->print("Tornillo: 8mm");
+
+        oled_->setCursor(0, 40);
+        oled_->print("Steps/mm: 1600");
+
+        oled_->setCursor(0, 60);
+        oled_->print("Presione START");
+
+        oled_->OLEDupdate();
+        delay(3000);  // Mostrar 3 segundos
+    }
+
+    // --- PANTALLA OPERATIVA DESPUÉS DE LA PRESENTACIÓN ---
+    // Título
     oled_->setTextColor(WHITE);
     oled_->setTextSize(2);
     oled_->setCursor(0, 0);
-    oled_->print("CNC v1.0.0");  // 9 chars, cabe perfecto
+    oled_->print("CNC v1.0.0");
 
     // Dirección
-    oled_->setCursor(0, 20);
+    oled_->setCursor(0, 22);
     oled_->print("Dir: ");
     oled_->print(dirStr);
 
     // Vueltas dadas
-    oled_->setCursor(0, 40);
+    oled_->setCursor(0, 44);
     oled_->print("Vueltas: ");
     oled_->print(totalSteps);
 
     // Pasos totales
-    oled_->setCursor(0, 60);
+    oled_->setCursor(0, 66);
     oled_->print("Pasos: ");
     oled_->print(steps);
 

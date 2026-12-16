@@ -185,6 +185,9 @@ private:
     /** @brief Indica si el display se inicializó (para apagado seguro en destructor). */
     bool hwReady_ = false;
 
+    /** @brief Indica si se mostró la presentación inicial. */
+    bool presented_ = false;
+
     /** @brief Contador de pasos realizados en la secuencia actual. */
     int stepsTaken_;
 
