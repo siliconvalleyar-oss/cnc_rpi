@@ -158,7 +158,8 @@ bool OledDriver::write_data(uint8_t data) {
 
 // Bloque de datos: 0x40 + hasta 32 bytes por transacción.
 bool OledDriver::write_data_block(const uint8_t* data, size_t len) {
-    const size_t CHUNK = 32;
+    // 16 bytes por transaccion: seguro para el FIFO del controlador I2C de Raspberry Pi.
+    const size_t CHUNK = 16;
     uint8_t buf[CHUNK + 1];
     buf[0] = 0x40;
 
@@ -180,7 +181,13 @@ bool OledDriver::init() {
         i2c_fd = -1;
     }
 
-    // Abrir el bus I2C. Se permite cambiar con -DOLED_I2C_DEV="/dev/i2c-0".
+    // Espera de encendido del panel (SSD1306 necesita ~100 ms tras VDD).
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 100000000L;  // 100 ms
+    nanosleep(&ts, nullptr);
+
+    // Abrir el bus I2C. Se puede cambiar con -DOLED_I2C_DEV="/dev/i2c-0".
     const char* dev = OLED_I2C_DEV;
     i2c_fd = open(dev, O_RDWR);
     if (i2c_fd < 0) {
@@ -191,16 +198,7 @@ bool OledDriver::init() {
         std::cerr << "OLED: no se pudo abrir " << OLED_I2C_DEV << " ni /dev/i2c-0: "
                   << strerror(errno) << std::endl;
         std::cerr << "OLED: habilita I2C (sudo raspi-config > Interface Options > I2C) "
-                  << "y agrega tu usuario al grupo i2c." << std::endl;
-        return false;
-    }
-
-    // Configurar la dirección del esclavo.
-    if (ioctl(i2c_fd, I2C_SLAVE, OLED_ADDR) < 0) {
-        std::cerr << "OLED: ioctl I2C_SLAVE 0x" << std::hex << OLED_ADDR << std::dec
-                  << " falló en " << dev << ": " << strerror(errno) << std::endl;
-        close(i2c_fd);
-        i2c_fd = -1;
+                  << "y agrega tu usuario al grupo i2c (sudo usermod -aG i2c $USER)." << std::endl;
         return false;
     }
 
@@ -225,28 +223,49 @@ bool OledDriver::init() {
         OLED_CMD_DISPLAY_ON            // 0xAF
     };
 
-    for (size_t i = 0; i < sizeof(init_seq); i++) {
-        if (!write_command(init_seq[i])) {
-            std::cerr << "OLED: el dispositivo 0x" << std::hex << OLED_ADDR << std::dec
-                      << " no responde en " << dev << ": " << strerror(errno) << std::endl;
-            std::cerr << "OLED: comprueba cableado SDA/SCL, alimentación y ejecuta: "
-                      << "i2cdetect -y " << (strcmp(dev, "/dev/i2c-0") == 0 ? 0 : 1) << std::endl;
-            close(i2c_fd);
-            i2c_fd = -1;
-            return false;
+    // Probar las dos direcciones habituales del SSD1306: 0x3C y 0x3D.
+    const uint8_t addr_candidates[] = {OLED_ADDR, 0x3D};
+    bool ok = false;
+    uint8_t used_addr = OLED_ADDR;
+
+    for (size_t a = 0; a < sizeof(addr_candidates); a++) {
+        used_addr = addr_candidates[a];
+        if (ioctl(i2c_fd, I2C_SLAVE, used_addr) < 0) {
+            std::cerr << "OLED: ioctl I2C_SLAVE 0x" << std::hex << (int)used_addr << std::dec
+                      << " fallo en " << dev << ": " << strerror(errno) << std::endl;
+            continue;
         }
+        ok = true;
+        for (size_t i = 0; i < sizeof(init_seq); i++) {
+            if (!write_command(init_seq[i])) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) break;
+        std::cerr << "OLED: sin respuesta (ACK) en direccion 0x" << std::hex
+                  << (int)used_addr << std::dec << " de " << dev << std::endl;
+    }
+
+    if (!ok) {
+        std::cerr << "OLED: no responde ningun dispositivo en 0x3C ni 0x3D en " << dev
+                  << ": " << strerror(errno) << std::endl;
+        std::cerr << "OLED: revisa SDA=GPIO2 (pin 3), SCL=GPIO3 (pin 5), VCC=3.3V y GND; "
+                  << "ejecuta: i2cdetect -y 1" << std::endl;
+        close(i2c_fd);
+        i2c_fd = -1;
+        return false;
     }
 
     // Espera de estabilización tras encender el panel.
-    struct timespec ts;
     ts.tv_sec = 0;
     ts.tv_nsec = 100000000L;  // 100 ms
     nanosleep(&ts, nullptr);
 
     clear();
     update();
-    std::cerr << "OLED: inicializado en " << dev << " dirección 0x"
-              << std::hex << OLED_ADDR << std::dec << std::endl;
+    std::cerr << "OLED: inicializado en " << dev << " direccion 0x"
+              << std::hex << (int)used_addr << std::dec << std::endl;
     return true;
 }
 
