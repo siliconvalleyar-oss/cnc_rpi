@@ -71,6 +71,7 @@ Device_t::Device_t()
       limitMinPin_(LIMIT_MIN_PIN),
       limitMaxPin_(LIMIT_MAX_PIN),
       presented_(false),        // Presentación no mostrada aún
+      limit_type_(0),           // 0=Normal Abierto (NO) por defecto
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
       steps_per_mm_(1600)   // 12800 pasos / 8mm = 1600 pasos/mm
@@ -147,14 +148,17 @@ int Device_t::moveMotor(bool direction, int steps) {
 
 // Leer estado del límite mínimo
 bool Device_t::readLimitMin() {
-    // El switch S2/S4 configurado: LOW cuando se activa (normally open a GND)
-    return bcm2835_gpio_lev(limitMinPin_) == LOW;
+    // Límite activado depende del tipo:
+    // 0=Normal Abierto (NO): activado cuando GPIO es LOW (pin conectado a GND)
+    // 1=Normal Cerrado (NC): activado cuando GPIO es HIGH (pin desconectado de GND)
+    return (bcm2835_gpio_lev(limitMinPin_) == LOW) != limit_type_;
 }
 
 // Leer estado del límite máximo
 bool Device_t::readLimitMax() {
-    // El switch S2/S4 configurado: LOW cuando se activa (normally open a GND)
-    return bcm2835_gpio_lev(limitMaxPin_) == LOW;
+    // 0=Normal Abierto (NO): activado cuando GPIO es LOW (pin conectado a GND)
+    // 1=Normal Cerrado (NC): activado cuando GPIO es HIGH (pin desconectado de GND)
+    return (bcm2835_gpio_lev(limitMaxPin_) == LOW) != limit_type_;
 }
 
 // Habilitar el motor

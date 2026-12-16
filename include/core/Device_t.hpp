@@ -185,10 +185,13 @@ private:
     /** @brief Indica si el display se inicializó (para apagado seguro en destructor). */
     bool hwReady_ = false;
 
-    /** @brief Indica si se mostró la presentación inicial. */
+/** @brief Indica si se mostró la presentación inicial. */
     bool presented_ = false;
 
-    /** @brief Contador de pasos realizados en la secuencia actual. */
+/** @brief Tipo de límite: 0=Normal Abierto (NO), 1=Normal Cerrado (NC). */
+    int limit_type_;
+
+/** @brief Contador de pasos realizados en la secuencia actual. */
     int stepsTaken_;
 
     /** @brief Bandera de dirección: true = un sentido, false = inverso. */
