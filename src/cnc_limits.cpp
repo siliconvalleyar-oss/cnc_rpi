@@ -44,15 +44,8 @@ void limits_init(void) {
     g_limits[2].min_active_low = true;
     g_limits[2].max_active_low = true;
 
-    // Set GPIO directions using GPIO HAL
-    gpio_hal_set_output(g_limits[0].gpio_min);  // Export and set as input later
-    gpio_hal_set_output(g_limits[0].gpio_max);
-    gpio_hal_set_output(g_limits[1].gpio_min);
-    gpio_hal_set_output(g_limits[1].gpio_max);
-    gpio_hal_set_output(g_limits[2].gpio_min);
-    gpio_hal_set_output(g_limits[2].gpio_max);
-
-    // Set as input with pull-up using GPIO HAL
+    // Los finales de carrera son entradas: no se configuran como salida.
+    // Exportar y dejar como entrada con pull-up.
     gpio_hal_set_input_pullup(g_limits[0].gpio_min);
     gpio_hal_set_input_pullup(g_limits[0].gpio_max);
     gpio_hal_set_input_pullup(g_limits[1].gpio_min);
@@ -71,10 +64,11 @@ void limits_init(void) {
 LimitState limits_read(int axis) {
     if (axis < 0 || axis > 2) return LIMIT_UNKNOWN;
 
-    bool val_min = gpio_hal_read(g_limits[axis].gpio_min);
-    bool val_max = gpio_hal_read(g_limits[axis].gpio_max);
+    bool ok_min = false, ok_max = false;
+    bool val_min = gpio_hal_read_ok(g_limits[axis].gpio_min, &ok_min);
+    bool val_max = gpio_hal_read_ok(g_limits[axis].gpio_max, &ok_max);
 
-    // Apply active-low/polarity handling
+    // Si un pin no se puede leer, no se considera disparado (evita falsos limites).
     bool min_triggered = val_min;
     bool max_triggered = val_max;
 
@@ -85,6 +79,8 @@ LimitState limits_read(int axis) {
     if (g_limits[axis].max_active_low) {
         max_triggered = !val_max;
     }
+    if (!ok_min) min_triggered = false;
+    if (!ok_max) max_triggered = false;
 
     // Update state
     g_limits[axis].state_min = min_triggered ? LIMIT_CLOSED : LIMIT_OPEN;

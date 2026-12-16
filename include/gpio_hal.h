@@ -18,6 +18,9 @@ bool gpio_hal_write(int gpio, bool value);
 // Read a GPIO pin (true = HIGH, false = LOW)
 bool gpio_hal_read(int gpio);
 
+// Read a GPIO pin; returns false en *ok si el pin no se pudo leer.
+bool gpio_hal_read_ok(int gpio, bool *ok);
+
 // Set GPIO as output
 bool gpio_hal_set_output(int gpio);
 
