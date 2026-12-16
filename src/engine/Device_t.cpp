@@ -349,6 +349,8 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     if (!hwReady_) {
         oled_->OLEDbegin();
         oled_->OLEDclearBuffer();
+        // Ajustar contraste para mejor visibilidad
+        oled_->OLEDContrast(0x9F);  // Contraste medio-alto (valor típico)
         hwReady_ = true;
     }
 
@@ -358,24 +360,24 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Limpiar buffer
     oled_->OLEDclearBuffer();
 
-    // Título
+    // Título - tamaño 2 para mejor legibilidad
     oled_->setTextColor(WHITE);
-    oled_->setTextSize(1);
+    oled_->setTextSize(2);
     oled_->setCursor(0, 0);
-    oled_->print("CNC Controller TB6600");
+    oled_->print("CNC Controller");
 
     // Dirección
-    oled_->setCursor(0, 15);
+    oled_->setCursor(0, 20);
     oled_->print("Dir: ");
     oled_->print(dirStr);
 
     // Vueltas dadas
-    oled_->setCursor(0, 30);
+    oled_->setCursor(0, 40);
     oled_->print("Vueltas: ");
     oled_->print(totalSteps);
 
     // Pasos totales
-    oled_->setCursor(0, 45);
+    oled_->setCursor(0, 60);
     oled_->print("Pasos: ");
     oled_->print(steps);
 
