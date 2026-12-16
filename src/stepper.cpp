@@ -230,6 +230,49 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
 }
 
+// Movimiento relativo de un solo eje sin recorte de limites (usado por homing).
+void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min) {
+    if (axis < 0 || axis > 2 || delta_mm == 0.0f || g_busy) return;
+
+    long dsteps = lroundf(delta_mm * axis_steps_per_mm(axis));
+    if (dsteps == 0) return;
+
+    if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
+    float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
+    if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
+
+    if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
+        stepper_set_enable(true);
+    }
+    bool positive = (dsteps > 0);
+    bcm2835_gpio_write((uint8_t)kDirPin[axis], positive ? HIGH : LOW);
+    bcm2835_delayMicroseconds(DIR_SETUP_US);
+
+    long abs_steps = labs(dsteps);
+    float moved_mm = fabsf((float)dsteps / axis_steps_per_mm(axis));
+    double interval_us = ((double)moved_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)abs_steps);
+    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+
+    g_busy = true;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
+    int dir_step = positive ? 1 : -1;
+
+    for (long i = 0; i < abs_steps; i++) {
+        bcm2835_gpio_write((uint8_t)kStepPin[axis], HIGH);
+        bcm2835_delayMicroseconds(STEP_PULSE_US);
+        bcm2835_gpio_write((uint8_t)kStepPin[axis], LOW);
+        g_steps[axis] += dir_step;
+        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
+        if (rest_us > 0) bcm2835_delayMicroseconds((unsigned int)rest_us);
+    }
+
+    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    g_busy = false;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
+}
+
 // Movimiento absoluto de un eje (limites 0..max_travel).
 void stepper_move_x_mm(float mm) {
     stepper_move_linear_mm(mm - g_position.x, 0.0f, 0.0f, g_feed_rate);

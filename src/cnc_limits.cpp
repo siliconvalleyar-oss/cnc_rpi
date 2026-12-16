@@ -10,6 +10,7 @@
 // Static state
 static LimitConfig g_limits[3] = {0};  // X=0, Y=1, Z=2
 static HomingState g_homing_state[3] = {HOMING_IDLE, HOMING_IDLE, HOMING_IDLE};
+static bool g_homed[3] = { false, false, false };
 static bool g_all_homed = false;
 
 // Default homing parameters
@@ -145,62 +146,93 @@ void limits_set_config(int axis, int gpio_min, int gpio_max,
            axis, gpio_min, gpio_max, min_active_low, max_active_low);
 }
 
-// Homing cycle for an axis
-// Returns true if homing successful, false if timeout or error
+// Homing real por eje: busca el final de carrera, retrocede, aproxima lento,
+// fija el cero del eje y se separa del interruptor.
 bool limits_homming_axis(int axis) {
     if (axis < 0 || axis > 2) return false;
 
     HomingParams params = g_homing_defaults[axis];
-    g_homing_state[axis] = HOMING_IDLE;
+    g_homed[axis] = false;
+    g_all_homed = false;
 
-    printf("Starting homing axis %d\n", axis);
+    float max_mm = cnf.x_max_travel;
+    if (axis == 1) max_mm = cnf.y_max_travel;
+    else if (axis == 2) max_mm = cnf.z_max_travel;
 
-    // Step 1: Enable stepper motor driver
+    bool toward_min = params.use_min_limit;
+    int dir = toward_min ? -1 : 1;
+    float block_fast = 2.0f;   // mm por comprobacion en busqueda rapida
+    float block_slow = 0.2f;   // mm por comprobacion en aproximacion lenta
+
+    printf("Homing eje %d (%s), recorrido max %.1f mm\n",
+           axis, toward_min ? "min" : "max", max_mm);
+
     stepper_set_enable(true);
-
-    // Step 2: Move toward limit switch at fast speed (seek)
     g_homing_state[axis] = HOMING_SEEK;
 
-    // Set direction toward min or max limit
-    bool toward_min = params.use_min_limit;
-
-    // Move toward limit - in real implementation, this would use stepper moves
-    // For now, we'll poll the limit switch with a timeout
-    int timeout = 50000;  // 50ms timeout at ~1ms per check
+    // 1) Aproximacion rapida hasta el interruptor (timeout por distancia).
+    float traveled = 0.0f;
     bool found = false;
-
-    while (timeout-- > 0) {
-        limits_read(axis);  // Update state
+    float limit_dist = max_mm + params.pull_off_distance + 10.0f;
+    while (traveled < limit_dist) {
+        stepper_move_raw_mm(axis, dir * block_fast, params.speed_seek);
+        traveled += block_fast;
         if ((toward_min && limits_min_triggered(axis)) ||
             (!toward_min && limits_max_triggered(axis))) {
             found = true;
             break;
         }
-        gpio_hal_delay_us(500);  // ~0.5ms per check
     }
-
-    // Step 3: Stop moving
-    stepper_set_enable(false);
-
-    if (found) {
-        // Step 4: Retract (pull-off) from limit switch
-        g_homing_state[axis] = HOMING_PULLOFF;
-        gpio_hal_delay_ms(100);  // Small delay
-
-        // Step 5: Set position to zero (machine position)
-        // In a real implementation, this would involve stepper_set_pos
-        g_homing_state[axis] = HOMING_DONE;
-
-        printf("Axis %d homed successfully at %s limit\n",
-               axis, toward_min ? "min" : "max");
-        g_all_homed = true;
-        return true;
-    } else {
-        printf("Axis %d homing timeout\n", axis);
+    if (!found) {
+        printf("Homing eje %d: timeout (no se encontro el interruptor)\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
         stepper_set_enable(false);
         return false;
     }
+
+    // 2) Retroceso (pull-off) para salir del interruptor.
+    g_homing_state[axis] = HOMING_PULLOFF;
+    stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
+
+    // 3) Aproximacion lenta hasta el interruptor.
+    g_homing_state[axis] = HOMING_LOCATE;
+    traveled = 0.0f;
+    found = false;
+    float locate_dist = params.pull_off_distance + 10.0f;
+    while (traveled < locate_dist) {
+        stepper_move_raw_mm(axis, dir * block_slow, params.speed_locate);
+        traveled += block_slow;
+        if ((toward_min && limits_min_triggered(axis)) ||
+            (!toward_min && limits_max_triggered(axis))) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        printf("Homing eje %d: timeout en aproximacion lenta\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
+
+    // 4) Separar del interruptor y fijar cero de maquina en el eje.
+    stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
+
+    CncPosition p = stepper_get_position();
+    switch (axis) {
+        case 0: p.x = 0.0f; break;
+        case 1: p.y = 0.0f; break;
+        default: p.z = 0.0f; break;
+    }
+    stepper_set_position(p.x, p.y, p.z);
+    gcode_parser_set_position(p.x, p.y, p.z);
+
+    g_homing_state[axis] = HOMING_DONE;
+    g_homed[axis] = true;
+    g_all_homed = g_homed[0] && g_homed[1] && g_homed[2];
+
+    printf("Eje %d homed OK en limite %s\n", axis, toward_min ? "min" : "max");
+    return true;
 }
 
 // Home all axes on startup

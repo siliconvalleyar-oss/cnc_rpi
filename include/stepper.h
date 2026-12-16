@@ -53,6 +53,9 @@ void stepper_relative_z_mm(float mm);
 // Genera los pulsos STEP reales, respeta limites de recorrido y actualiza la posicion.
 void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
 
+// Movimiento relativo de un eje SIN limites de software (para homing/jog interno).
+void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min);
+
 // Fija la posicion actual (pasos y mm) sin mover motores.
 void stepper_set_position(float x, float y, float z);
 

@@ -7,6 +7,8 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
+#include <poll.h>
+#include <unistd.h>
 
 // Static state
 static GcodeParserState g_parser = {
@@ -275,6 +277,39 @@ bool gcode_parser_execute(GcodeCommand cmd) {
     }
 }
 
+// Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
+// Devuelve 1 = continuar, 0 = pausado hasta reanudar, -1 = cancelar.
+static int console_control_check(void) {
+    struct pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) return 1;
+    char ch = 0;
+    if (read(STDIN_FILENO, &ch, 1) != 1) return 1;
+    if (ch == 'q' || ch == 'Q') return -1;
+    if (ch == 'p' || ch == 'P') {
+        printf("\n[PAUSA] Ejecucion en pausa. 'r' + Enter para reanudar, 'q' para detener.\n");
+        while (true) {
+            struct pollfd pp;
+            pp.fd = STDIN_FILENO;
+            pp.events = POLLIN;
+            pp.revents = 0;
+            if (poll(&pp, 1, 200) > 0 && (pp.revents & POLLIN)) {
+                char c = 0;
+                if (read(STDIN_FILENO, &c, 1) == 1) {
+                    if (c == 'q' || c == 'Q') return -1;
+                    if (c == 'r' || c == 'R' || c == '\n') {
+                        printf("[REANUDAR]\n");
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 // Process NC file (streaming)
 // Opens file, homes axes at start, processes line by line
 bool gcode_parser_process_file(const char* filename) {
@@ -302,7 +337,16 @@ bool gcode_parser_process_file(const char* filename) {
     GcodeCommand cmd;
     bool had_errors = false;
 
+    printf("Controles durante la ejecucion: 'p'=pausar, 'q'=detener\n");
+
     while (fgets(line, sizeof(line), g_current_file)) {
+        int ctrl = console_control_check();
+        if (ctrl < 0) {
+            printf("Ejecucion cancelada por el usuario en la linea %d\n", g_line_number);
+            fclose(g_current_file);
+            g_current_file = nullptr;
+            return false;
+        }
         // Parse the line
         if (!gcode_parser_parse_line(line, &cmd)) {
             printf("Skipping line %d (parse error)\n", g_line_number);
