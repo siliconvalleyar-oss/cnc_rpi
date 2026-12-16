@@ -1,73 +1,145 @@
-/**
- * @file main.cpp
- * @brief Punto de entrada principal de la aplicación BASIC para Raspberry Pi.
- *
- * @details Punto de entrada que integra el funcionamiento de la pantalla OLED
- * SSD1306. Crea una instancia de Device::Device_t mediante un unique_ptr y
- * ejecuta su método run(), que inicializa el display (acceso I2C por /dev/i2c-N)
- * y dibuja la demostración básica en la pantalla.
- *
- * Si se pasa el argumento --version, solo se muestra la versión sin tocar el
- * hardware. La memoria se libera automáticamente al salir del main.
- *
- * Ejecución recomendada (necesita permisos de root para acceder a /dev/i2c-*):
- *     sudo ./bin/App
- *     sudo ./bin/App --version
- *
- * @author Proyecto BASIC (Raspberry Pi)
- * @version 1.0.0
- */
-
-#include <memory>
-#include <cstring>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <unistd.h>
+#include <dirent.h>
 #include <bcm2835.h>
 
-#include "Device_t.hpp"
+#include "config.h"
+#include "stepper.h"
+#include "limits.h"
+#include "oled_driver.h"
+#include "gcode.h"
+#include "menu.h"
 
-/**
- * @brief Punto de entrada de la aplicación.
- * @param argc Número de argumentos de la línea de comandos.
- * @param argv Vector de argumentos de la línea de comandos.
- * @return Código de retorno del proceso (0 = éxito).
- */
+// Define the configuration (must be exactly one translation unit)
+const CncConfig cnf = {
+    X_STEPS_PER_MM,   // x_steps_per_mm
+    Y_STEPS_PER_MM,   // y_steps_per_mm
+    Z_STEPS_PER_MM,   // z_steps_per_mm
+    X_MAX_TRAVEL,     // x_max_travel
+    Y_MAX_TRAVEL,     // y_max_travel
+    Z_MAX_TRAVEL      // z_max_travel
+};
+
+// Global instances
+static OledDriver* g_oled = nullptr;
+static bool g_running = false;
+
+// OLED driver instance (accessible from other modules)
+OledDriver oled;
+
+// Forward declarations
+void app_init_hardware(void);
+void app_process_main_loop(void);
+void app_cleanup(void);
+
+// Main entry point
 int main(int argc, char* argv[]) {
-    // Soporte de argumentos:
-    //   --version / -v : solo muestra la versión y termina.
-    //   --fill         : enciende toda la pantalla (validación visual blanca).
-    bool showVersion = false;
-    bool fillMode = false;
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
-            showVersion = true;
-        } else if (std::strcmp(argv[i], "--fill") == 0) {
-            fillMode = true;
-        }
+    printf("=== CNC Controller for Raspberry Pi ===\n");
+    printf("Version: %s\n", VERSION);
+    printf("Compiled: __DATE__ __TIME__\n\n");
+    
+    // Initialize BCM2835
+    if (!bcm2835_init()) {
+        printf("Error: BCM2835 initialization failed\n");
+        printf("Run with sudo: sudo %s\n", argv[0]);
+        return 1;
     }
+    
+    printf("BCM2835 initialized\n");
+    
+    // Initialize hardware
+    app_init_hardware();
+    
+    // Initialize menu system
+    menu_init();
+    
+    // Show startup screen
+    oled.clear();
+    oled.print("CNC Controller", 0, 0);
+    oled.print("Initializing...", 0, 16);
+    oled.update();
+    bcm2835_delay(1000);
+    
+    // Auto-home all axes on startup
+    printf("Auto-homing axes on startup...\n");
+    limits_home_all();
+    oled.show_cnc_status(0);  // IDLE
+    bcm2835_delay(1000);
+    
+    // Set origin at current position (after homing)
+    printf("Setting origin...\n");
+    gcode_parser_set_position(0, 0, 0);
+    oled.clear();
+    oled.print("Origin set at 0,0,0", 0, 20);
+    oled.update();
+    bcm2835_delay(1000);
+    
+    // Main menu loop
+    menu_run();
+    
+    // Cleanup
+    app_cleanup();
+    
+    printf("CNC Controller terminated\n");
+    bcm2835_close();
+    
+    return 0;
+}
 
-    // Si solo se pide la versión, mostrála y termina sin inicializar hardware.
-    // La versión se obtiene de la macro -DVERSION definida en el Makefile.
-    if (showVersion) {
-        std::printf("App v%s\n", VERSION);
-        return 0;
+// Initialize all hardware subsystems
+void app_init_hardware(void) {
+    // Initialize stepper motors
+    stepper_init();
+    printf("Stepper motors initialized\n");
+    
+    // Initialize limit switches
+    limits_init();
+    printf("Limit switches initialized\n");
+    
+    // Initialize OLED display
+    g_oled = new OledDriver();
+    if (g_oled && g_oled->init()) {
+        printf("OLED display initialized\n");
+    } else {
+        printf("Warning: OLED display initialization failed\n");
+        delete g_oled;
+        g_oled = nullptr;
     }
+    
+    // Initialize G-code parser
+    gcode_parser_init();
+    printf("G-code parser initialized\n");
+    
+    // Set initial position
+    gcode_parser_set_position(0, 0, 0);
+}
 
-    // Crea el dispositivo (incluye la pantalla OLED) con memoria gestionada.
-    // run() se encarga de: OLEDbegin() -> dibujar -> cerrar (acceso I2C vía /dev/i2c).
-    auto device = std::make_unique<Device::Device_t>();
-    if (fillMode) {
-        return device->fillWhite();
-    }
+// Main application loop
+void app_process_main_loop(void) {
+    // Main loop - handle real-time operations
+    // In this implementation, the menu system is the primary loop
+    // Real-time stepping would go here
+}
 
-    // Bucle principal: mueve el motor back-and-forth cada 3 segundos.
-    // run() mueve un ciclo completo (un sentido).
-    // delay(3000) espera 3 segundos antes del siguiente ciclo.
-    // La dirección cambia automáticamente al final de cada run() gracias a
-    // la fase de "mover al lado opuesto" integrada.
-    while (true) {
-        std::printf("=== Ciclo de movimiento ===\n");
-        std::printf("Sentido actual: %s\n", device->getDirection() ? "CW" : "CCW");
-        device->run(false);  // Ejecutar secuencia de movimiento un sentido
-        std::printf("Secuencia completada. Cambiando de sentido...\n");
-        delay(3000);  // Esperar 3 segundos antes del próximo sentido
+// Cleanup on exit
+void app_cleanup(void) {
+    if (g_oled) {
+        delete g_oled;
+        g_oled = nullptr;
     }
+    
+    // Disable steppers
+    stepper_set_enable(false);
+    
+    // Clear OLED
+    if (g_oled) {
+        g_oled->clear();
+        g_oled->update();
+    }
+    
+    printf("Application cleaned up\n");
 }

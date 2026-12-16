@@ -63,7 +63,7 @@ endif
 
 # --- Flags comunes ------------------------------------------------------------
 # -DVERSION para mostrar la versión en tiempo de compilación (macro).
-CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled
+CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled -I$(INC_DIR)/core -I.
 
 # Estándar C++17 y advertencias. sin -Werror para no romper el build.
 CXXFLAGS += -std=c++17 -Wall -Wextra -O2
