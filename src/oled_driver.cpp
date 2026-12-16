@@ -274,3 +274,8 @@ void OledDriver::set_power(bool on) {
         write_command(OLED_CMD_DISPLAY_OFF);
     }
 }
+
+void OledDriver::print(const char* str, uint8_t x, uint8_t y) {
+    if (!str) return;
+    draw_string(x, y, str, 1, true);
+}

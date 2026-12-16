@@ -20,7 +20,7 @@
 #include "menu.h"
 
 // Global instances
-static OledDriver oled;
+OledDriver oled;
 
 // System state enumeration
 typedef enum {
@@ -32,7 +32,7 @@ typedef enum {
 } SystemState;
 
 // Global system state
-static volatile system_state g_system_state = SYS_IDLE;
+static volatile SystemState g_system_state = SYS_IDLE;
 
 // Flag for clean shutdown
 static volatile bool g_running = true;
@@ -42,6 +42,12 @@ static bool g_auto_home_on_start = true;
 
 // Configuration structure
 static CncConfig g_cnf;
+
+// Global configuration (declared extern in config.h)
+const CncConfig cnf = {
+    X_STEPS_PER_MM, Y_STEPS_PER_MM, Z_STEPS_PER_MM,
+    X_MAX_TRAVEL, Y_MAX_TRAVEL, Z_MAX_TRAVEL
+};
 
 // Current positions
 static CncPosition g_mpos = {0, 0, 0};  // Machine position (absolute)

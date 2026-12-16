@@ -16,6 +16,11 @@ typedef struct {
     float z;             // Z position
     float e;             // E value (extrusion)
     float f;             // Feed rate
+    float p;             // P word (dwell time)
+    float r;             // R word (retract plane)
+    float q;             // Q word (peck depth)
+    float s;             // S word (spindle speed)
+    float t;             // T word (tool number)
 
     // Modal state flags
     bool has_g;
@@ -25,6 +30,11 @@ typedef struct {
     bool has_z;
     bool has_e;
     bool has_f;
+    bool has_p;
+    bool has_r;
+    bool has_q;
+    bool has_s;
+    bool has_t;
 } GcodeCommand;
 
 // Parser state - tracks position internally
@@ -42,15 +52,17 @@ typedef struct {
 void gcode_parser_init(void);
 
 // Parse a G-code line
-// Returns true on success, false on skip (comment-only, etc.)
+// Supports: comments (;), line numbers (N), spaces, mixed G/M codes
+// Returns true if line was parsed (even if no G/M words found)
 bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd);
 
 // Execute a parsed G-code command
+// Dispatches to appropriate handler based on G/M code
 // Returns true if executed, false if not recognized
 bool gcode_parser_execute(GcodeCommand cmd);
 
 // Process NC file (streaming)
-// Opens file, homes axes, processes line by line, returns true on success
+// Opens file, homes axes at start, processes line by line, returns true on success
 bool gcode_parser_process_file(const char* filename);
 
 // Read next line from current file
@@ -90,10 +102,6 @@ bool gcode_handle_m7(GcodeCommand cmd);
 bool gcode_handle_m10(GcodeCommand cmd);
 bool gcode_handle_m11(GcodeCommand cmd);
 bool gcode_handle_m18(GcodeCommand cmd); // Disable steppers
-bool gcode_handle_m14(GcodeCommand cmd); // Coolant on (alias)
-bool gcode_handle_m11_off(GcodeCommand cmd); // Coolant off (alias)
-bool gcode_handle_m18_off(GcodeCommand cmd); // Disable steppers alias
-bool gcode_handle_m42(GcodeCommand cmd); // General purpose M-code
 bool gcode_handle_g4(GcodeCommand cmd); // Dwell
 bool gcode_handle_g20(GcodeCommand cmd); // Inches
 bool gcode_handle_g21(GcodeCommand cmd); // Millimeters
@@ -113,7 +121,6 @@ bool gcode_handle_g80(GcodeCommand cmd); // Cancel canned cycle
 bool gcode_handle_g81(GcodeCommand cmd); // Drilling canned cycle
 bool gcode_handle_g82(GcodeCommand cmd); // Peck drilling canned cycle
 bool gcode_handle_g83(GcodeCommand cmd); // Deep drilling canned cycle
-bool gcode_handle_g38_1(GcodeCommand cmd); // Probe mode
 bool gcode_handle_g92(GcodeCommand cmd); // Set coordinate system
 bool gcode_handle_g92_1(GcodeCommand cmd); // Set coordinate system (new)
 

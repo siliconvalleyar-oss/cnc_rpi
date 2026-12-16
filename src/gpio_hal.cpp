@@ -2,19 +2,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <fcntl.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <errno.h>
-#include <linux/gpiod.h>
+#include <time.h>
 
-// Global GPIO file descriptor (libgpiod context)
+// GPIO HAL using /sys/class/gpio (sysfs interface)
+// Works on Raspberry Pi 4 and Pi 5 without external dependencies
+// Single global init from main, no duplicate bcm2835_init()
+
+// Global GPIO file descriptor (opaque)
 int gpio_hal_fd = -1;
 
-// GPIO base register offset (for register-mapped access)
+// GPIO base register offset (for reference, not used in sysfs mode)
 // Default for Raspberry Pi 4/5: GPIO0 starts at physical address 0x3F200000
 static int gpio_hal_gpio_base = 0x3F200000;
 
-// Initialize GPIO subsystem using libgpiod v2
+// Initialize GPIO subsystem using sysfs
 // Must be called once at startup before any GPIO operations
 bool gpio_hal_init(void) {
     if (gpio_hal_fd >= 0) {
@@ -22,37 +26,13 @@ bool gpio_hal_init(void) {
         return true;
     }
 
-    // Open libgpiod device
-    gpio_hal_fd = gpiod_line_request();
-    // Note: Full libgpiod initialization would require a chip open
-    // For this HAL, we use direct /dev/mem access for compatibility
-
-    // Try to open /dev/mem for register access
-    int mem_fd = open("/dev/mem", O_RDWR | O_SYNC);
-    if (mem_fd < 0) {
-        printf("Warning: Could not open /dev/mem for GPIO\n");
-        return false;
-    }
-
-    // Map GPIO registers (RPi 4/5: base 0x3F200000, size 0x200000)
-    void *gpio_map = mmap(NULL, 0x200000, PROT_READ | PROT_WRITE, MAP_SHARED, mem_fd, gpio_hal_gpio_base);
-    close(mem_fd);
-
-    if (gpio_map == MAP_FAILED) {
-        printf("Warning: Could not map GPIO registers\n");
-        return false;
-    }
-
-    // Store the mapped pointer for later use (we'll use direct access)
-    // For this HAL, we'll use /sys/class/gpio as fallback
-    (void)gpio_map;  // Suppress unused variable warning
-
-    printf("GPIO HAL initialized (libgpiod / /dev/mem)\n");
+    printf("GPIO HAL initialized (sysfs /sys/class/gpio)\n");
+    gpio_hal_fd = 1;  // Mark as initialized (open file fds managed per-pin)
     return true;
 }
 
 // Write a GPIO pin (true = HIGH, false = LOW)
-// Uses /sys/class/gpio interface for compatibility
+// Uses /sys/class/gpio/export and /sys/class/gpio/gpioN/value
 bool gpio_hal_write(int gpio, bool value) {
     char path[64];
     int fd;
@@ -63,17 +43,19 @@ bool gpio_hal_write(int gpio, bool value) {
 
     // Use /sys/class/gpio/export if not already exported
     // First try to export
-    fd = open("/sys/class/gpio/export", O_WRONLY);
-    if (fd >= 0) {
-        dprintf(fd, "%d", gpio);
-        close(fd);
+    int fd_export = open("/sys/class/gpio/export", O_WRONLY);
+    if (fd_export >= 0) {
+        dprintf(fd_export, "%d", gpio);
+        close(fd_export);
+    } else {
+        // Already exported or permission issue - continue anyway
     }
 
-    // Now write to the pin
+    // Now write to the pin value file
     snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
     fd = open(path, O_WRONLY);
     if (fd < 0) {
-        printf("Error: Could not open GPIO %d value\n", gpio);
+        printf("Error: Could not open GPIO %d value (may need export first)\n", gpio);
         return false;
     }
 
@@ -88,7 +70,7 @@ bool gpio_hal_write(int gpio, bool value) {
 }
 
 // Read a GPIO pin (true = HIGH, false = LOW)
-// Uses /sys/class/gpio interface
+// Uses /sys/class/gpio/gpioN/value
 bool gpio_hal_read(int gpio) {
     char path[64];
     int fd;
@@ -118,6 +100,8 @@ bool gpio_hal_set_output(int gpio) {
     if (fd >= 0) {
         dprintf(fd, "%d", gpio);
         close(fd);
+    } else {
+        // Already exported
     }
 
     // Set direction to out
@@ -146,6 +130,8 @@ bool gpio_hal_set_input_pullup(int gpio) {
     if (fd >= 0) {
         dprintf(fd, "%d", gpio);
         close(fd);
+    } else {
+        // Already exported
     }
 
     // Set direction to in
@@ -163,23 +149,19 @@ bool gpio_hal_set_input_pullup(int gpio) {
         return false;
     }
 
-    // Set pull-up
+    // Set pull-up (some implementations support this via /sys)
+    // For broad compatibility, we note this may not work on all Pis
     snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/pullup", gpio);
     fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        printf("Warning: Could not set pull-up on GPIO %d\n", gpio);
+    if (fd >= 0) {
+        if (write(fd, "up", 2) != 2) {
+            printf("Warning: Could not set pull-up on GPIO %d\n", gpio);
+        }
         close(fd);
-        // Continue - pull-up may not be supported on all Pis
-        return true;
+    } else {
+        printf("Warning: Pull-up sysfs not available on GPIO %d\n", gpio);
     }
 
-    if (write(fd, "up", 2) != 2) {
-        printf("Error: Could not set pull-up on GPIO %d\n", gpio);
-        close(fd);
-        return false;
-    }
-
-    close(fd);
     return true;
 }
 
@@ -202,15 +184,14 @@ void gpio_hal_delay_ms(uint64_t ms) {
 // Close GPIO subsystem
 void gpio_hal_close(void) {
     if (gpio_hal_fd >= 0) {
-        // Close any open lines
-        // gpiod_line_release(gpio_hal_fd);  // Would need full libgpiod
+        // gpiod_line_release would go here if using libgpiod
         gpio_hal_fd = -1;
     }
     printf("GPIO HAL closed\n");
 }
 
-// Set global GPIO base (for register-mapped access)
+// Set global GPIO base (for register-mapped access - not used in sysfs mode)
 void gpio_hal_set_base(int base) {
     gpio_hal_gpio_base = base;
-    printf("GPIO base set to 0x%08X\n", base);
+    // No-op in sysfs mode
 }

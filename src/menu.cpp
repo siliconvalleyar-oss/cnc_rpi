@@ -218,6 +218,14 @@ int menu_process_input(int input) {
     }
 }
 
+bool menu_is_running(void) {
+    return g_menu_running;
+}
+
+void menu_set_running(bool running) {
+    g_menu_running = running;
+}
+
 void menu_cleanup(void) {
     g_menu_running = false;
     printf("Menu cleanup\n");

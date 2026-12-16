@@ -2,6 +2,7 @@
 #include "gpio_hal.h"
 #include "stepper.h"
 #include "config.h"
+#include "gcode.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -65,6 +66,7 @@ void limits_init(void) {
 }
 
 // Read limit switch state for an axis
+// axis: 0=X, 1=Y, 2=Z
 LimitState limits_read(int axis) {
     if (axis < 0 || axis > 2) return LIMIT_UNKNOWN;
 
@@ -159,7 +161,6 @@ bool limits_homming_axis(int axis) {
 
     // Set direction toward min or max limit
     bool toward_min = params.use_min_limit;
-    gpio_hal_write(g_limits[axis].gpio_min, toward_min ? HIGH : LOW);  // Simplified direction control
 
     // Move toward limit - in real implementation, this would use stepper moves
     // For now, we'll poll the limit switch with a timeout
@@ -178,8 +179,6 @@ bool limits_homming_axis(int axis) {
 
     // Step 3: Stop moving
     stepper_set_enable(false);
-    gpio_hal_write(g_limits[axis].gpio_min, LOW);
-    gpio_hal_write(g_limits[axis].gpio_max, LOW);
 
     if (found) {
         // Step 4: Retract (pull-off) from limit switch
@@ -252,9 +251,9 @@ void limits_set_homing_state(HomingState state) {
     }
 }
 
-// Get limit config
-LimitConfig limits_get_config(int axis) {
-    return ::limits_get_config(axis);  // Call the function we defined
+// Check if all axes are homed
+bool limits_are_all_homed(void) {
+    return g_all_homed;
 }
 
 // Get homing parameters for an axis

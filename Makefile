@@ -34,7 +34,7 @@ TARGET    := App
 BINARY    := $(BIN_DIR)/$(TARGET)
 
 # --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
+SRCS := $(filter-out $(SRC_DIR)/limits.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
 # Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
 

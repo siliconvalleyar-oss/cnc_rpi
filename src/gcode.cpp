@@ -2,6 +2,7 @@
 #include "config.h"
 #include "stepper.h"
 #include "cnc_limits.h"
+#include "gpio_hal.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -13,7 +14,7 @@ static GcodeParserState g_parser = {
 };
 
 FILE* g_current_file = nullptr;
-static char g_line_buffer[512] __attribute__((unused));
+static char g_line_buffer[512];
 static int g_line_number = 0;
 
 // G-code word parsing parameters
@@ -50,8 +51,7 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
     strncpy(buf, line, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
 
-    // Remove comments: anything after semicolon at start of content
-    // But not line numbers N prefixed comments
+    // Remove comments: anything after semicolon at content start
     char* comment = strchr(buf, ';');
     if (comment) *comment = '\0';
 
@@ -76,6 +76,11 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
     cmd->has_z = false;
     cmd->has_e = false;
     cmd->has_f = false;
+    cmd->has_p = false;
+    cmd->has_r = false;
+    cmd->has_q = false;
+    cmd->has_s = false;
+    cmd->has_t = false;
 
     while (*p) {
         // Skip whitespace
@@ -101,7 +106,7 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
             p++;
         }
 
-        // Collect digits, decimal point, and negative sign
+        // Collect digits and decimal point
         while (*p && (*p >= '0' && *p <= '9' || *p == '.' || *p == '-')) {
             if (vi < 31) {
                 val_buf[vi++] = *p;
@@ -127,6 +132,11 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
                 case 'Z': cmd->has_z = true; break;
                 case 'E': cmd->has_e = true; break;
                 case 'F': cmd->has_f = true; break;
+                case 'P': cmd->has_p = true; break;
+                case 'R': cmd->has_r = true; break;
+                case 'Q': cmd->has_q = true; break;
+                case 'S': cmd->has_s = true; break;
+                case 'T': cmd->has_t = true; break;
             }
         }
     }
@@ -141,6 +151,11 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
     cmd->z = 0;
     cmd->e = 0;
     cmd->f = 0;
+    cmd->p = 0;
+    cmd->r = 0;
+    cmd->q = 0;
+    cmd->s = 0;
+    cmd->t = 0;
 
     if (cmd->has_g) {
         cmd->g_code = (uint8_t)g_words['G' - 'A'];
@@ -153,6 +168,11 @@ bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
     if (cmd->has_z) cmd->z = g_words['Z' - 'A'];
     if (cmd->has_e) cmd->e = g_words['E' - 'A'];
     if (cmd->has_f) cmd->f = g_words['F' - 'A'];
+    if (cmd->has_p) cmd->p = g_words['P' - 'A'];
+    if (cmd->has_r) cmd->r = g_words['R' - 'A'];
+    if (cmd->has_q) cmd->q = g_words['Q' - 'A'];
+    if (cmd->has_s) cmd->s = g_words['S' - 'A'];
+    if (cmd->has_t) cmd->t = g_words['T' - 'A'];
 
     // Update modal state
     if (cmd->has_g) {
@@ -249,8 +269,6 @@ bool gcode_parser_execute(GcodeCommand cmd) {
         case 95: // G95 - Feed rate in units/rev
             printf("G95: Feed rate units/rev (not fully supported)\n");
             return true;
-        case 00: // End of list marker
-            return false;
         default:
             printf("G%d: Not handled (G code %d)\n", cmd.g_code, cmd.g_code);
             return false;
@@ -277,7 +295,6 @@ bool gcode_parser_process_file(const char* filename) {
     printf("Processing file: %s\n", filename);
 
     // Home axes at start (respecting config)
-    // In real implementation, check AUTO_HOME_ON_START first
     limits_home_all();
 
     // Process line by line
@@ -458,8 +475,6 @@ bool gcode_handle_g01(GcodeCommand cmd) {
     // Use feed rate if specified and valid, otherwise use default
     if (feed_rate <= 0) {
         if (g_parser.feed_valid) {
-            // Use last valid feed rate
-            // (In real implementation, store last feed rate)
             feed_rate = DEFAULT_FEED_RATE;
         } else {
             feed_rate = DEFAULT_FEED_RATE;
@@ -663,7 +678,7 @@ bool gcode_handle_g82(GcodeCommand cmd) {
     if (F <= 0) F = DEFAULT_FEED_RATE;
 
     printf("G82: Peck drilling Z=%.3f R=%.3f F=%.1f dwell=%.1f\n",
-           Z, R, F, P);
+           Z, R, F, P > 0 ? P : 0.0);
 
     // Peck drilling: repeat retract-feed cycles
     // Simplified: just do a single move with dwell at bottom
@@ -699,21 +714,7 @@ bool gcode_handle_g83(GcodeCommand cmd) {
     return true;
 }
 
-    // Probe mode - move to probe position
-    float feed_rate = cmd.f;
-    if (feed_rate <= 0) feed_rate = 100.0;  // Default probe feed rate
-
-    printf("G38.1: Probe mode Z=%.3f F=%.1f\n", cmd.z, feed_rate);
-
-    // In a real implementation, this would control a probe sensor
-    // and move Z axis until trigger, then set position
-    // For now, just move Z to the specified position
-    stepper_move_z_mm(cmd.z);
-    g_parser.z = cmd.z;
-
-    return true;
-}
-
+bool gcode_handle_g92(GcodeCommand cmd) {
     // Set coordinate system - establish new zero position
     // G92 X Y Z sets the current position to the given values
     printf("G92: Set coordinate system X%.1f Y%.1f Z%.1f\n",
@@ -728,6 +729,7 @@ bool gcode_handle_g83(GcodeCommand cmd) {
     return true;
 }
 
+bool gcode_handle_g92_1(GcodeCommand cmd) {
     // Set coordinate system (newer version, same as G92)
     return gcode_handle_g92(cmd);
 }
@@ -764,15 +766,29 @@ bool gcode_handle_m05(GcodeCommand cmd) {
     return true;
 }
 
-bool gcode_handle_m03_off(GcodeCommand cmd) {
-    // Spindle off (alternate usage)
-    printf("M03 off\n");
-    return gcode_handle_m05(cmd);
+bool gcode_handle_m30(GcodeCommand cmd) {
+    // Program end
+    printf("M30: Program end\n");
+    // Reset position
+    g_parser.x = 0;
+    g_parser.y = 0;
+    g_parser.z = 0;
+    // Close file if open
+    if (g_current_file) {
+        fclose(g_current_file);
+        g_current_file = nullptr;
+    }
+    return true;
 }
 
-bool gcode_handle_m05_off(GcodeCommand cmd) {
-    // Spindle off alternate
-    return gcode_handle_m05(cmd);
+bool gcode_handle_m0(GcodeCommand cmd) {
+    // Program stop (alias for M00)
+    return gcode_handle_m00(cmd);
+}
+
+bool gcode_handle_m1(GcodeCommand cmd) {
+    // Optional program stop (alias for M01)
+    return gcode_handle_m01(cmd);
 }
 
 bool gcode_handle_m3(GcodeCommand cmd) {
@@ -858,19 +874,16 @@ bool gcode_handle_m18(GcodeCommand cmd) {
     return true;
 }
 
-bool gcode_handle_m14(GcodeCommand cmd) {
-    // Coolant on alias (same as M10)
-    return gcode_handle_m10(cmd);
+bool gcode_handle_m7_off(GcodeCommand cmd) {
+    // Flood coolant off
+    printf("M7 off\n");
+    return true;
 }
 
-bool gcode_handle_m11_off(GcodeCommand cmd) {
-    // Coolant off alias (same as M11)
-    return gcode_handle_m11(cmd);
-}
-
-bool gcode_handle_m18_off(GcodeCommand cmd) {
-    // Disable steppers alias (same as M18)
-    return gcode_handle_m18(cmd);
+bool gcode_handle_m9_off(GcodeCommand cmd) {
+    // Flood coolant off + spindle stop
+    printf("M9 off\n");
+    return true;
 }
 
 bool gcode_handle_m42(GcodeCommand cmd) {
@@ -878,10 +891,6 @@ bool gcode_handle_m42(GcodeCommand cmd) {
     printf("M42: General purpose M%d\n", cmd.m_code);
     // Can be used for custom GPIO control
     return true;
-}
-
-    // Set coordinate system (newer version, same as G92)
-    return gcode_handle_g92(cmd);
 }
 
 // Report current position to OLED/console

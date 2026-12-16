@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include "oled_driver.h"
 #include "stepper.h"
-#include "limits.h"
+#include "cnc_limits.h"
 #include "gcode.h"
 
 // Menu item structure
@@ -78,5 +78,9 @@ int menu_process_input(int input);
 
 // Cleanup menu
 void menu_cleanup(void);
+
+// Check/set whether the menu loop is running
+bool menu_is_running(void);
+void menu_set_running(bool running);
 
 #endif // _MENU_H_

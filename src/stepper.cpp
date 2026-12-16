@@ -118,7 +118,7 @@ void stepper_move_x_mm(float mm) {
     
     // Set direction based on current vs target position
     CncPosition pos = stepper_get_position();
-    if (mm > pos.x_position) {
+    if (mm > pos.x) {
         stepper_set_axis(0, HIGH, true);  // Positive direction
     } else {
         stepper_set_axis(0, HIGH, false); // Negative direction
@@ -136,7 +136,7 @@ void stepper_move_y_mm(float mm) {
     
     // Set direction based on current vs target position
     CncPosition pos = stepper_get_position();
-    if (mm > pos.y_position) {
+    if (mm > pos.y) {
         stepper_set_axis(1, HIGH, true);  // Positive direction
     } else {
         stepper_set_axis(1, HIGH, false); // Negative direction
@@ -154,7 +154,7 @@ void stepper_move_z_mm(float mm) {
     
     // Set direction based on current vs target position
     CncPosition pos = stepper_get_position();
-    if (mm > pos.z_position) {
+    if (mm > pos.z) {
         stepper_set_axis(2, HIGH, true);  // Positive direction
     } else {
         stepper_set_axis(2, HIGH, false); // Negative direction
@@ -165,17 +165,17 @@ void stepper_move_z_mm(float mm) {
 void stepper_relative_x_mm(float mm) {
     // Get current position and add relative move
     CncPosition pos = stepper_get_position();
-    stepper_move_x_mm(pos.x_position + mm);
+    stepper_move_x_mm(pos.x + mm);
 }
 
 void stepper_relative_y_mm(float mm) {
     CncPosition pos = stepper_get_position();
-    stepper_move_y_mm(pos.y_position + mm);
+    stepper_move_y_mm(pos.y + mm);
 }
 
 void stepper_relative_z_mm(float mm) {
     CncPosition pos = stepper_get_position();
-    stepper_move_z_mm(pos.z_position + mm);
+    stepper_move_z_mm(pos.z + mm);
 }
 
 // Get current position

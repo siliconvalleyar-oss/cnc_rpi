@@ -7,9 +7,9 @@
 
 // Forward declarations
 typedef struct {
-    float x_position;
-    float y_position;
-    float z_position;
+    float x;
+    float y;
+    float z;
 } CncPosition;
 
 typedef struct {
