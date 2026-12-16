@@ -44,8 +44,8 @@
 #define STEP_PIN 20   // GPIO_20 - Step pulse (BCM number)
 #define DIR_PIN 21    // GPIO_21 - Direction (BCM number)
 #define ENA_PIN 26    // GPIO_26 - Enable (BCM number)
-#define LIMIT_MIN_PIN 4   // GPIO_4 - Límite mínimo (BCM number)
-#define LIMIT_MAX_PIN 18   // GPIO_18 - Límite máximo (BCM number)
+#define LIMIT_MIN_PIN 18   // GPIO_4 - Límite mínimo (BCM number)
+#define LIMIT_MAX_PIN 4   // GPIO_18 - Límite máximo (BCM number)
 
 // Factor de decremento de velocidad para la búsqueda suave
 #define VELOCITY_DECREMENT_FACTOR 200   // Cuánto reducir el delay cada paso
