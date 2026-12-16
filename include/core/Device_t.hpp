@@ -6,7 +6,8 @@
  * @details Define la clase Device::Device_t que encapsula el control del motor
  * paso a paso (usando bcm2835 para GPIO), la detección de límites y la pantalla
  * OLED. Permite mover el motor en ambos sentidos, detectar límites máximo/minimo
- * y mostrar el número de vueltas en el display.
+ * y mostrar el número de vueltas en el display. Incluye búsqueda inteligente de
+ * límites con desaceleración suave y guardado de configuración en JSON.
  *
  * @author Proyecto BASIC (Raspberry Pi)
  * @version 1.0.0
@@ -22,6 +23,7 @@
 #include <memory>
 #include <cstdint>
 #include <string>
+#include <fstream>
 
 // Incluye la cabecera de la pantalla OLED (SSD1306), que usa la capa I2C Linux.
 #include "SSD1306_OLED.hpp"
@@ -43,18 +45,14 @@ namespace Device {
  *
  * @details La clase controla un motor paso a paso NEMA17 mediante un driver
  * TB6600 usando la librería bcm2835 para acceso a GPIO. El motor puede moverse
- * en ambos sentidos, detectar límites máximo/minimo y reportar el número de
- * vueltas realizadas. La información se muestra en una pantalla OLED SSD1306
- * por I2C.
- *
- * Pines de control (BCM numbering):
- *   - ENA (Enable) -> GPIO_26
- *   - DIR (Direction) -> GPIO_21
- *   - PUL (Step) -> GPIO_20
- *   - Límite mínimo -> GPIO_16
- *   - Límite máximo -> GPIO_17
- *
- * Microstepping: 8 pulses por paso, 1600 pulses por revolución.
+ * en ambos sentidos, detectar límites máximo/minimo con búsqueda inteligente,
+ * reportar el número de vueltas realizadas y guardar la configuración en archivo JSON.
+ * Características nuevas:
+ * - Si el motor da más de 40 vueltas, retorna sin necesidad de encontrar el límite.
+ * - Al encontrar el límite, vuelve atrás buscando de forma suave (10 pasos con
+ *   velocidad decreciente) hasta detenerse suavemente.
+ * - Una vez terminado, se mueve al lado opuesto.
+ * - La configuración del motor se guarda en un archivo JSON al final de la secuencia.
  */
 class Device_t {
 public:
@@ -84,21 +82,37 @@ public:
      * @param showVersion Si es true, solo muestra la versión y termina.
      * @return Código de salida (0 = éxito).
      *
-     * @details El método:
+     * @details El método ejecuta la secuencia completa:
      *   1. Inicializa el motor y el display OLED.
-     *   2. Mueve el motor en un sentido hasta encontrar el límite mínimo.
+     *   2. Mueve el motor en un sentido hasta encontrar el límite (o si ya dio
+     *      más de 40 vueltas, salta la búsqueda de límite).
      *   3. Cuenta las vueltas realizadas.
-     *   4. Mueve el motor en el sentido inverso hasta encontrar el límite máximo.
-     *   5. Muestra el número total de vueltas y el recorrido en el display OLED.
-     *   6. Mantiene el motor detenido y la información en pantalla.
+     *   4. Si encontró límite, hace una búsqueda suave de retroceso (10 pasos
+     *      con velocidad decreciente) para detenerse suavemente.
+     *   5. Mueve el motor al lado opuesto.
+     *   6. Guarda la configuración del motor en archivo JSON.
+     *   7. Muestra el número total de vueltas y el recorrido en el display OLED.
+     *   8. Mantiene el motor detenido y la información en pantalla.
      */
     int run(bool showVersion = false);
+
+    /**
+     * @brief Enciende todos los píxeles de la pantalla (vacía en blanco).
+     * @details Útil para validar visualmente que el display muestra contenido
+     * (patrón inconfundible de pantalla completa). Mantiene la imagen visible
+     * unos segundos antes de salir.
+     * @return Código de salida (0 = éxito).
+     */
+    int fillWhite();
 
     /**
      * @brief Ejecuta una sola secuencia de movimiento del motor.
      * @param direction Dirección: true = un sentido, false = sentido inverso.
      * @param steps Número de pasos a mover.
      * @return Código de salida (0 = éxito, -1 = límite alcanzado).
+     *
+     * @details Mueve el motor un número determinado de pasos en la dirección
+     * especificada, verificando los límites si es necesario.
      */
     int moveMotor(bool direction, int steps);
 
@@ -133,13 +147,23 @@ public:
     void disableMotor();
 
     /**
-     * @brief Enciende todos los píxeles de la pantalla (vacía en blanco).
-     * @details Útil para validar visualmente que el display muestra contenido
-     * (patrón inconfundible de pantalla completa). Mantiene la imagen visible
-     * unos segundos antes de salir.
-     * @return Código de salida (0 = éxito).
+     * @brief Guarda la configuración del motor en un archivo JSON.
+     * @param filename Nombre del archivo JSON donde guardar la configuración.
+     * @details Guarda los parámetros del motor actual (pulsos por revolución,
+     * microstepping, pins de GPIO, etc.) en formato JSON legible.
      */
-    int fillWhite();
+    void saveConfigJson(const std::string& filename = "motor_config.json");
+
+    /**
+     * @brief Carga la configuración del motor desde un archivo JSON.
+     * @param filename Nombre del archivo JSON de donde cargar la configuración.
+     * @return true si la configuración se cargó correctamente, false en caso contrario.
+     *
+     * @details Intenta cargar los parámetros del motor desde un archivo JSON
+     * previamente guardado. Si el archivo no existe o está vacío, usa valores
+     * por defecto y continúa normalmente.
+     */
+    bool loadConfigJson(const std::string& filename = "motor_config.json");
 
 private:
     /**
@@ -175,6 +199,22 @@ private:
 
     /** @brief Bandera si ya se encontró el límite máximo. */
     bool foundMaxLimit_;
+
+    /** @brief Bandera si se excedieron 40 vueltas sin encontrar límite. */
+    bool exceeded40Revs_;
+
+    /** @brief Pulsos por revolución (configurable). */
+    int pulsesPerRev_;
+
+    /** @brief Microstepping configurado (1, 2, 4, 8, etc.). */
+    int microsteps_;
+
+    /** @brief Pines GPIO configurados. */
+    int stepPin_;
+    int dirPin_;
+    int enaPin_;
+    int limitMinPin_;
+    int limitMaxPin_;
 };
 
 } // namespace Device

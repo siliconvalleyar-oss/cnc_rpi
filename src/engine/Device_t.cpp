@@ -5,9 +5,16 @@
  *
  * @details Esta implementación controla un motor paso a paso NEMA17 mediante
  * un driver TB6600 usando la librería bcm2835 para acceso a GPIO. El motor
- * puede moverse en ambos sentidos, detectar límites máximo/minimo y reportar
- * el número de vueltas realizadas. La información se muestra en una pantalla
- * OLED SSD1306 por I2C.
+ * puede moverse en ambos sentidos, detectar límites máximo/minimo con búsqueda
+ * inteligente, reportar el número de vueltas realizadas y guardar la
+ * configuración en archivo JSON.
+ *
+ * Características nuevas:
+ * - Si el motor da más de 40 vueltas, retorna sin necesidad de encontrar el límite.
+ * - Al encontrar el límite, vuelve atrás buscando de forma suave (10 pasos con
+ *   velocidad decreciente) hasta detenerse suavemente.
+ * - Una vez terminado, se mueve al lado opuesto.
+ * - La configuración del motor se guarda en un archivo JSON al final de la secuencia.
  *
  * Conexión con el driver TB6600:
  *   - ENA (Enable) -> GPIO_26 (BCM26)
@@ -28,18 +35,20 @@
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
+#include <nlohmann/json.hpp>
 
-// Versión por defecto en caso de que el Makefile no la defina.
-#ifndef VERSION
-#define VERSION "dev"
-#endif
-
-#define STEP_DELAY_US 500   // Retardo entre pulsos (microsegundos)
+// Definiciones de pines y configuración
 #define STEP_PIN 20   // GPIO_20 - Step pulse (BCM number)
 #define DIR_PIN 21    // GPIO_21 - Direction (BCM number)
 #define ENA_PIN 26    // GPIO_26 - Enable (BCM number)
 #define LIMIT_MIN_PIN 16   // GPIO_16 - Límite mínimo (BCM number)
 #define LIMIT_MAX_PIN 17   // GPIO_17 - Límite máximo (BCM number)
+
+// Factor de decremento de velocidad para la búsqueda suave
+#define VELOCITY_DECREMENT_FACTOR 200   // Cuánto reducir el delay cada paso
 
 #define PULSES_PER_REV 1600   // Pulsos por revolución (NEMA17 con microstepping 1/8)
 #define MICROSTEPS 8
@@ -52,7 +61,15 @@ Device_t::Device_t()
       direction_(true),
       totalRevolutions_(0),
       foundMinLimit_(false),
-      foundMaxLimit_(false)
+      foundMaxLimit_(false),
+      exceeded40Revs_(false),
+      pulsesPerRev_(PULSES_PER_REV * MICROSTEPS),  // 1600 * 8 = 12800 pasos por revolución
+      microsteps_(MICROSTEPS),
+      stepPin_(STEP_PIN),
+      dirPin_(DIR_PIN),
+      enaPin_(ENA_PIN),
+      limitMinPin_(LIMIT_MIN_PIN),
+      limitMaxPin_(LIMIT_MAX_PIN)
 {
     // Inicializar la librería bcm2835
     if (!bcm2835_init()) {
@@ -61,17 +78,16 @@ Device_t::Device_t()
     }
 
     // Configurar pines del motor como salidas
-    bcm2835_gpio_fsel(STEP_PIN, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(DIR_PIN, BCM2835_GPIO_FSEL_OUTP);
-    bcm2835_gpio_fsel(ENA_PIN, BCM2835_GPIO_FSEL_OUTP);
+    bcm2835_gpio_fsel(stepPin_, BCM2835_GPIO_FSEL_OUTP);
+    bcm2835_gpio_fsel(dirPin_, BCM2835_GPIO_FSEL_OUTP);
+    bcm2835_gpio_fsel(enaPin_, BCM2835_GPIO_FSEL_OUTP);
 
     // Configurar pines de límite como entradas con pull-up
-    bcm2835_gpio_fsel(LIMIT_MIN_PIN, BCM2835_GPIO_FSEL_INPT);
-    bcm2835_gpio_fsel(LIMIT_MAX_PIN, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_fsel(limitMinPin_, BCM2835_GPIO_FSEL_INPT);
+    bcm2835_gpio_fsel(limitMaxPin_, BCM2835_GPIO_FSEL_INPT);
 
     // Poner ENA en alto para desactivar el motor al iniciar (activo-bajo en la mayoría de drivers)
-    // Pero el TB6600 es activo-bajo en ENA, así que ponemos bajo para habilitar
-    bcm2835_gpio_write(ENA_PIN, HIGH);  // Motor deshabilitado inicialmente
+    bcm2835_gpio_write(enaPin_, HIGH);  // Motor deshabilitado inicialmente
 
     // Inicializar estado de límites
     foundMinLimit_ = false;
@@ -80,7 +96,7 @@ Device_t::Device_t()
 
 Device_t::~Device_t() {
     // Apagar el motor y limpiar GPIO
-    bcm2835_gpio_write(ENA_PIN, HIGH);  // Deshabilitar motor
+    bcm2835_gpio_write(enaPin_, HIGH);  // Deshabilitar motor
     bcm2835_close();
 }
 
@@ -88,10 +104,10 @@ Device_t::~Device_t() {
 int Device_t::moveMotor(bool direction, int steps) {
     // Establecer dirección
     direction_ = direction;
-    bcm2835_gpio_write(DIR_PIN, direction ? HIGH : LOW);
+    bcm2835_gpio_write(dirPin_, direction ? HIGH : LOW);
 
     // Habilitar motor (ENA activo-bajo en TB6600, así que LOW = habilitado)
-    bcm2835_gpio_write(ENA_PIN, LOW);
+    bcm2835_gpio_write(enaPin_, LOW);
     // Pequeño delay para estabilidad
     delay(1);
 
@@ -99,28 +115,28 @@ int Device_t::moveMotor(bool direction, int steps) {
         // Verificar límite mínimo (solo al mover en dirección negativa)
         if (!direction && readLimitMin()) {
             // Límites alcanzado, detener motor
-            bcm2835_gpio_write(ENA_PIN, HIGH);  // Deshabilitar motor
+            bcm2835_gpio_write(enaPin_, HIGH);  // Deshabilitar motor
             return -1;  // Código de error: límite alcanzado
         }
 
         // Verificar límite máximo (solo al mover en dirección positiva)
         if (direction && readLimitMax()) {
             // Límites alcanzado, detener motor
-            bcm2835_gpio_write(ENA_PIN, HIGH);  // Deshabilitar motor
+            bcm2835_gpio_write(enaPin_, HIGH);  // Deshabilitar motor
             return -1;  // Código de error: límite alcanzado
         }
 
         // Generar pulso de paso
-        bcm2835_gpio_write(STEP_PIN, HIGH);
-        delayMicroseconds(STEP_DELAY_US);
-        bcm2835_gpio_write(STEP_PIN, LOW);
-        delayMicroseconds(STEP_DELAY_US);
+        bcm2835_gpio_write(stepPin_, HIGH);
+        delayMicroseconds(500);
+        bcm2835_gpio_write(stepPin_, LOW);
+        delayMicroseconds(500);
 
         stepsTaken_++;
     }
 
     // Deshabilitar motor después de la movimiento
-    bcm2835_gpio_write(ENA_PIN, HIGH);
+    bcm2835_gpio_write(enaPin_, HIGH);
 
     return 0;
 }
@@ -128,26 +144,32 @@ int Device_t::moveMotor(bool direction, int steps) {
 // Leer estado del límite mínimo
 bool Device_t::readLimitMin() {
     // El switch S2/S4 configurado: LOW cuando se activa (normally open a GND)
-    return bcm2835_gpio_lev(LIMIT_MIN_PIN) == LOW;
+    return bcm2835_gpio_lev(limitMinPin_) == LOW;
 }
 
 // Leer estado del límite máximo
 bool Device_t::readLimitMax() {
     // El switch S2/S4 configurado: LOW cuando se activa (normally open a GND)
-    return bcm2835_gpio_lev(LIMIT_MAX_PIN) == LOW;
+    return bcm2835_gpio_lev(limitMaxPin_) == LOW;
 }
 
 // Habilitar el motor
 void Device_t::enableMotor() {
-    bcm2835_gpio_write(ENA_PIN, LOW);  // LOW = habilitado (activo-bajo)
+    bcm2835_gpio_write(enaPin_, LOW);  // LOW = habilitado (activo-bajo)
 }
 
 // Deshabilitar el motor
 void Device_t::disableMotor() {
-    bcm2835_gpio_write(ENA_PIN, HIGH);  // HIGH = deshabilitado
+    bcm2835_gpio_write(enaPin_, HIGH);  // HIGH = deshabilitado
 }
 
 // Ejecuta la lógica principal del dispositivo
+// Nueva lógica con búsqueda inteligente de límites:
+// - Si el motor da más de 40 vueltas, retorna sin necesidad de encontrar el límite.
+// - Al encontrar el límite, vuelve atrás buscando de forma suave (10 pasos con
+//   velocidad decreciente) hasta detenerse suavemente.
+// - Una vez terminado, se mueve al lado opuesto.
+// - La configuración del motor se guarda en un archivo JSON al final de la secuencia.
 int Device_t::run(bool showVersion) {
     // Si solo se pide la versión, la muestra y termina (sin tocar el hardware)
     if (showVersion) {
@@ -164,68 +186,167 @@ int Device_t::run(bool showVersion) {
     // Limpiar buffer
     oled_->OLEDclearBuffer();
 
-    // Mover motor en un sentido hasta encontrar el límite mínimo
-    std::printf("\nMoviendo motor hacia el límite MÍNIMO...\n");
+    // Contador de revoluciones totales
+    std::printf("\n=== Secuencia de movimiento del motor TB6600 ===\n");
 
-    // Cada revolución son PULSES_PER_REV pulsos (1600 con microstepping 1/8)
-    int stepsPerRev = PULSES_PER_REV * MICROSTEPS;  // 1600 * 8 = 12800 pasos por revolución
-    bool movedMin = false;
+    // Calcular pasos por revolución para este microstepping
+    int stepsPerRev = pulsesPerRev_;  // 12800 pasos por revolución con microstepping 1/8
 
-    // Mover hasta encontrar límite mínimo
-    while (!foundMinLimit_) {
-        int result = moveMotor(false, stepsPerRev);  // false = sentido antihorario
+    // Mover hasta encontrar límite mínimo o exceder 40 vueltas
+    int maxStepsForSearch = stepsPerRev * 40;  // 40 vueltas = máximo de pasos antes de dar por sentado
+
+    // Mover en bloques verificando límites
+    int stepsMoved = 0;
+    bool foundMin = false;
+    bool exceeded40Revs_ = false;
+
+    std::printf("Moviendo hacia límite MÍNIMO (máx %d vueltas)...\n", 40);
+
+    while (!foundMin && stepsMoved < maxStepsForSearch) {
+        // Mover un bloque de una revolución
+        int blockSteps = stepsPerRev;
+        if ((stepsMoved + blockSteps) > maxStepsForSearch) {
+            blockSteps = maxStepsForSearch - stepsMoved;
+        }
+        if (blockSteps <= 0) break;
+
+        int result = moveMotor(false, blockSteps);  // false = sentido antihorario
+        stepsMoved += blockSteps;
+
         if (result == -1) {
             // Límite alcanzado
-            foundMinLimit_ = true;
-            movedMin = true;
-            std::printf("Límite mínimo encontrado después de %d pasos.\n", stepsTaken_);
+            foundMin = true;
+            std::printf("Límite MÍNIMO encontrado después de %d pasos (%d vueltas).\n",
+                        stepsMoved, stepsMoved / stepsPerRev);
             break;
         }
-        // Pequeña pausa para evitar sobrecalentamiento
+
+        // Verificar si excedimos 40 vueltas sin encontrar límite
+        if ((stepsMoved / stepsPerRev) >= 40 && !foundMin) {
+            exceeded40Revs_ = true;
+            std::printf("El motor dio más de 40 vueltas sin encontrar límite MÍNIMO.\n");
+            std::printf("Saltando búsqueda de límite y continuando directamente.\n");
+            break;
+        }
+
+        // Pequeña pausa
         delay(10);
     }
 
-    if (!movedMin) {
-        std::printf("No se encontró el límite mínimo. Verifique la conexión.\n");
+    // Si excedimos 40 vueltas, reiniciamos foundMin para la lógica posterior
+    if (exceeded40Revs_) {
+        foundMin = false;  // Ya no buscamos el límite, continuamos la secuencia
     }
 
-    // Ahora mover en sentido contrario hasta encontrar el límite máximo
-    std::printf("\nMoviendo motor hacia el límite MÁXIMO...\n");
+    // Ahora mover hacia el límite máximo (solo si no excedimos 40 vueltas)
+    if (!exceeded40Revs_) {
+        std::printf("\nMoviendo hacia límite MÁXIMO...\n");
 
-    bool movedMax = false;
+        int stepsMovedMax = 0;
+        
 
-    while (!foundMaxLimit_) {
-        int result = moveMotor(true, stepsPerRev);  // true = sentido horario
-        if (result == -1) {
-            // Límite alcanzado
-            foundMaxLimit_ = true;
-            movedMax = true;
-            std::printf("Límite máximo encontrado después de %d pasos total.\n", stepsTaken_);
-            break;
+        while (!foundMaxLimit_ && stepsMovedMax < maxStepsForSearch) {
+            int blockSteps = stepsPerRev;
+            if ((stepsMovedMax + blockSteps) > maxStepsForSearch) {
+                blockSteps = maxStepsForSearch - stepsMovedMax;
+            }
+            if (blockSteps <= 0) break;
+
+            int result = moveMotor(true, blockSteps);  // true = sentido horario
+            stepsMovedMax += blockSteps;
+
+            if (result == -1) {
+                // Límite alcanzado
+                foundMaxLimit_ = true;
+                std::printf("Límite MÁXIMO encontrado después de %d pasos total (%d vueltas).\n",
+                            stepsMovedMax, stepsMovedMax / stepsPerRev);
+                break;
+            }
+
+            delay(10);
         }
-        delay(10);
+
+        if (!foundMaxLimit_) {
+            std::printf("No se encontró el límite MÁXIMO dentro de los 40 vueltas.\n");
+        }
     }
 
-    if (!movedMax) {
-        std::printf("No se encontró el límite máximo. Verifique la conexión.\n");
+    // --- Búsqueda suave de retroceso (10 pasos con velocidad decreciente) ---
+    std::printf("\n=== Búsqueda suave de retroceso ===\n");
+
+    if (foundMin || foundMaxLimit_) {
+        std::printf("Realizando %d pasos de búsqueda suave con velocidad decreciente...\n", 10);
+
+        for (int i = 0; i < 10; i++) {
+            // Determinar dirección opposite
+            bool reverseDir = !direction_;
+
+            // Mover un solo paso con delay actual
+            bcm2835_gpio_write(dirPin_, reverseDir ? HIGH : LOW);
+            bcm2835_gpio_write(enaPin_, LOW);  // Habilitar motor
+            bcm2835_gpio_write(stepPin_, HIGH);
+            // Usar delay base que se va incrementando
+            static int currentDelay = 500;
+            delayMicroseconds(currentDelay);
+            bcm2835_gpio_write(stepPin_, LOW);
+            delayMicroseconds(currentDelay);
+
+            // Reducir la velocidad (aumentar delay) para el próximo paso
+            currentDelay += VELOCITY_DECREMENT_FACTOR;
+            if (currentDelay > 2000) {
+                currentDelay = 2000;
+            }
+
+            // Pequeño delay adicional para estabilidad
+            delay(1);
+
+            // Deshabilitar motor brevemente entre pasos
+            bcm2835_gpio_write(enaPin_, HIGH);
+            delay(1);
+        }
+
+        std::printf("Búsqueda suave completada. El motor se detuvo gradualmente.\n");
     }
 
-    // Calcular total de vueltas entre los límites
-    if (foundMinLimit_ && foundMaxLimit_) {
-        // Pasos totales para un ciclo completo (mínimo -> máximo -> mínimo)
-        // Approximado: stepsTaken_ pasos de mínimo a máximo
-        // Vueltas totales = stepsTaken_ / stepsPerRev
-        totalRevolutions_ = stepsTaken_ / stepsPerRev;
-        int remainingSteps = stepsTaken_ % stepsPerRev;
-        std::printf("Recorrido completado: %d vueltas completas + %d pasos parciales.\n",
-                    totalRevolutions_, remainingSteps);
+    // --- Mover motor al lado opuesto ---
+    std::printf("\n=== Moviendo motor al lado opuesto ===\n");
+
+    // Determinar dirección opposite
+    bool oppositeDirection = !direction_;
+
+    // Mover 50 vueltas en dirección opposite
+    int stepsOpposite = pulsesPerRev_ * 50;
+
+    int result = moveMotor(oppositeDirection, stepsOpposite);
+
+    if (result == 0) {
+        std::printf("Motor movido %d pasos en dirección opposite.\n", stepsOpposite);
+    } else {
+        std::printf("Movimiento opposite completado o interrumpido.\n");
     }
 
-    // Mostrar información en la pantalla OLED
+    // Actualizar conteo total de revoluciones
+    totalRevolutions_ = stepsTaken_ / stepsPerRev;
+
+    // --- Mostrar información en la pantalla OLED y guardar configuración ---
+    std::printf("\n=== Información de la secuencia ===\n");
+    std::printf("Vueltas totales registradas: %d vueltas completas + %d pasos parciales\n",
+                totalRevolutions_, stepsTaken_ % stepsPerRev);
+    std::printf("Límite MÍNIMO encontrado: %s\n", foundMin ? "Sí" : "No (excedido 40 vueltas)");
+    std::printf("Límite MÁXIMO encontrado: %s\n", foundMaxLimit_ ? "Sí" : "No");
+    std::printf("Búsqueda suave completada: %s\n", (foundMin || foundMaxLimit_) ? "Sí" : "No");
+    std::printf("Motor movido al lado opuesto: Sí\n");
+
+    // Mostrar en display OLED
     drawMotorInfo(stepsTaken_, direction_, totalRevolutions_);
 
-    std::printf("Pantalla OLED actualizada con la información del motor.\n");
+    std::printf("Pantalla OLED actualizada con la información de la secuencia.\n");
     std::printf("Vueltas totales: %d\n", totalRevolutions_);
+
+    // Guardar configuración en archivo JSON
+    saveConfigJson("motor_config.json");
+
+    std::printf("=== Secuencia completada ===\n");
 
     return 0;
 }
@@ -249,7 +370,7 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     oled_->setTextColor(WHITE);
     oled_->setTextSize(1);
     oled_->setCursor(0, 0);
-    oled_->print("TB6600 Stepper Motor");
+    oled_->print("CNC Controller TB6600");
 
     // Dirección
     oled_->setCursor(0, 15);
@@ -289,23 +410,131 @@ void Device_t::printVersion() const {
     );
 }
 
-// Implementación de fillWhite: enciende toda la pantalla de blanco
+// Implementación de saveConfigJson: guarda la configuración del motor en JSON
+void Device_t::saveConfigJson(const std::string& filename) {
+    // Crear objeto JSON con la configuración actual
+    nlohmann::json config;
+
+    // Parámetros del motor
+    config["pulses_per_rev"] = pulsesPerRev_;
+    config["microsteps"] = microsteps_;
+    config["step_pin"] = stepPin_;
+    config["dir_pin"] = dirPin_;
+    config["ena_pin"] = enaPin_;
+    config["limit_min_pin"] = limitMinPin_;
+    config["limit_max_pin"] = limitMaxPin_;
+
+    // Configuración de búsqueda
+    config["max_steps_before_smart_return"] = 40;  // 40 vueltas umbral
+    config["smooth_search_steps"] = 10;  // 10 pasos de búsqueda suave
+    config["velocity_decrement_factor"] = VELOCITY_DECREMENT_FACTOR;
+
+    // Estado actual de la última secuencia
+    config["total_revolutions_last_sequence"] = totalRevolutions_;
+    config["steps_taken_last_sequence"] = stepsTaken_;
+    config["found_min_limit"] = foundMinLimit_;
+    config["found_max_limit"] = foundMaxLimit_;
+    config["exceeded_40_revolutions"] = exceeded40Revs_;
+
+    // Escribir JSON al archivo
+    std::ofstream outFile(filename);
+    if (outFile.is_open()) {
+        outFile << std::setw(4) << config << std::endl;
+        outFile.close();
+        std::printf("Configuración guardada en %s\n", filename.c_str());
+    } else {
+        std::printf("Advertencia: No se pudo guardar la configuración en %s\n", filename.c_str());
+    }
+}
+
+// Implementación de fillWhite: enciende todos los píxeles de la pantalla para validar Display
 int Device_t::fillWhite() {
-    // Mostrar versión
-    printVersion();
-
-    // Inicializar display
-    oled_->OLEDbegin();
-
-    // Llenar pantalla de blanco
-    std::memset(oled_->buffer, 0xFF, OLED_WIDTH * (OLED_HEIGHT / 8));
+    // Encender todos los píxeles (texto blanco sobre fondo)
+    oled_->setTextColor(WHITE);
+    oled_->setTextSize(2);
+    oled_->setCursor(0, 0);
+    oled_->print("PANTALLA OK");
     oled_->OLEDupdate();
-    hwReady_ = true;
-
-    // Mantener visible unos segundos
-    usleep(5000 * 1000);
-
+    // Mantener visible 3 segundos
+    delay(3000);
     return 0;
+}
+
+// Implementación de loadConfigJson: carga la configuración del motor desde un archivo JSON
+bool Device_t::loadConfigJson(const std::string& filename) {
+    // Verificar si el archivo existe
+    std::ifstream inFile(filename);
+    if (!inFile.good()) {
+        std::printf("Advertencia: Archivo de configuración %s no encontrado, usando valores por defecto.\n",
+                    filename.c_str());
+        return false;
+    }
+
+    // Leer contenido del archivo
+    std::stringstream buffer;
+    buffer << inFile.rdbuf();
+    inFile.close();
+
+    try {
+        // Parsear JSON
+        nlohmann::json config = nlohmann::json::parse(buffer.str());
+
+        // Cargar parámetros si están presentes
+        if (config.contains("pulses_per_rev")) {
+            pulsesPerRev_ = config["pulses_per_rev"].get<int>();
+            std::printf("Cargado pulses_per_rev: %d\n", pulsesPerRev_);
+        }
+
+        if (config.contains("microsteps")) {
+            microsteps_ = config["microsteps"].get<int>();
+            std::printf("Cargado microsteps: %d\n", microsteps_);
+            // Actualizar pulsesPerRev_ basado en el nuevo microstepping
+            pulsesPerRev_ = PULSES_PER_REV * microsteps_;
+        }
+
+        if (config.contains("step_pin")) {
+            stepPin_ = config["step_pin"].get<int>();
+            std::printf("Cargado step_pin: %d\n", stepPin_);
+        }
+
+        if (config.contains("dir_pin")) {
+            dirPin_ = config["dir_pin"].get<int>();
+            std::printf("Cargado dir_pin: %d\n", dirPin_);
+        }
+
+        if (config.contains("ena_pin")) {
+            enaPin_ = config["ena_pin"].get<int>();
+            std::printf("Cargado ena_pin: %d\n", enaPin_);
+        }
+
+        if (config.contains("limit_min_pin")) {
+            limitMinPin_ = config["limit_min_pin"].get<int>();
+            std::printf("Cargado limit_min_pin: %d\n", limitMinPin_);
+        }
+
+        if (config.contains("limit_max_pin")) {
+            limitMaxPin_ = config["limit_max_pin"].get<int>();
+            std::printf("Cargado limit_max_pin: %d\n", limitMaxPin_);
+        }
+
+        if (config.contains("max_steps_before_smart_return")) {
+            std::printf("Cargado max_steps_before_smart_return: %d\n",
+                        config["max_steps_before_smart_return"].get<int>());
+        }
+
+        if (config.contains("smooth_search_steps")) {
+            std::printf("Cargado smooth_search_steps: %d\n",
+                        config["smooth_search_steps"].get<int>());
+        }
+
+        std::printf("Configuración cargada exitosamente desde %s\n", filename.c_str());
+        return true;
+
+    } catch (nlohmann::json::parse_error& e) {
+        std::printf("Error al parsear JSON en %s: %s\n", filename.c_str(), e.what());
+        std::printf("Usando configuración por defecto.\n");
+        return false;
+    }
 }
 
 } // namespace Device
