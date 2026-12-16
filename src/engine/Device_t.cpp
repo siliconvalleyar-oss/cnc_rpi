@@ -349,8 +349,8 @@ void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     if (!hwReady_) {
         oled_->OLEDbegin();
         oled_->OLEDclearBuffer();
-        // Ajustar contraste para mejor visibilidad
-        oled_->OLEDContrast(0x9F);  // Contraste medio-alto (valor típico)
+        // Ajustar contraste para mejor visibilidad (0xCF es el valor correcto para 128x64)
+        oled_->OLEDContrast(0xCF);  // Contraste correcto para pantalla 128x64
         hwReady_ = true;
     }
 
