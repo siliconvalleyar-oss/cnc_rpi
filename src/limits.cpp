@@ -101,6 +101,9 @@ void limits_homming_axis(int axis) {
     // For now, do a simple blocking homing
     bool found = false;
     
+    // Enable motor driver before moving (active-low enable)
+    stepper_set_enable(true);
+    
     // Move toward min limit at slow speed
     stepper_set_axis(axis, HIGH, false); // Negative direction
     
