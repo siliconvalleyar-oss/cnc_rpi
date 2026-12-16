@@ -379,7 +379,7 @@ int Device_t::run(bool showVersion) {
 void Device_t::drawMotorInfo(int steps, bool dir, int totalSteps) {
     // Inicializar display si no está listo
     if (!hwReady_) {
-        oled_->OLEDbegin();
+        oled_->OLEDbegin(626, 0x3C);  // Mismo parámetro que en run()
         oled_->OLEDclearBuffer();
         // Ajustar contraste para mejor visibilidad (0xCF es el valor correcto para 128x64)
         oled_->OLEDContrast(0xCF);  // Contraste correcto para pantalla 128x64

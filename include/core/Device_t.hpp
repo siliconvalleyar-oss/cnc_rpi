@@ -192,7 +192,7 @@ private:
     bool continuous_ = false;
 
 /** @brief Tipo de límite: 0=Normal Abierto (NO), 1=Normal Cerrado (NC). */
-    int limit_type_;
+    int limit_type_ = 1;  // Default 1=NC por comportamiento observado en GPIO4
 
 /** @brief Delay entre pasos (velocidad): 100-2000 µs, default 500 */
     int step_delay_;
