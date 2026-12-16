@@ -56,6 +56,16 @@
 #define OLED_HEIGHT 64
 #define OLED_I2C_ADDR 0x3C
 
+// === MENU CONFIGURATION ===
+#define MENU_SHOW_STATUS       true
+#define MENU_SHOW_ORIGIN       true
+#define MENU_SHOW_LIMITS       true
+#define MENU_SHOW_FILES        true
+#define MENU_SHOW_AXES         true
+#define MENU_SHOW_FEEDRATE     true
+#define MENU_AUTOSCROLL_ENABLE true
+#define MENU_AUTOSCROLL_DELAY  2000  // ms
+
 // === G-CODE CONFIGURATION ===
 #define G90_ABSOLUTE  1
 #define G91_INCREMENTAL 0

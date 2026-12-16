@@ -28,6 +28,16 @@ const CncConfig cnf = {
 static OledDriver* g_oled = nullptr;
 static bool g_running = false;
 
+// Menu configuration flags (configurable from config.h)
+bool g_menu_show_status       = MENU_SHOW_STATUS;
+bool g_menu_show_origin       = MENU_SHOW_ORIGIN;
+bool g_menu_show_limits       = MENU_SHOW_LIMITS;
+bool g_menu_show_files        = MENU_SHOW_FILES;
+bool g_menu_show_axes         = MENU_SHOW_AXES;
+bool g_menu_show_feedrate     = MENU_SHOW_FEEDRATE;
+bool g_menu_autoscroll_enable = MENU_AUTOSCROLL_ENABLE;
+int   g_menu_autoscroll_delay = MENU_AUTOSCROLL_DELAY;
+
 // OLED driver instance (accessible from other modules)
 OledDriver oled;
 

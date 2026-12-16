@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,17 @@ extern FILE* g_current_file;
 // OLED instance (defined in main.cpp)
 extern OledDriver oled;
 
+// Menu configuration flags from config.h
+extern bool g_menu_show_status;
+extern bool g_menu_show_origin;
+extern bool g_menu_show_limits;
+extern bool g_menu_show_files;
+extern bool g_menu_show_axes;
+extern bool g_menu_show_feedrate;
+extern bool g_menu_autoscroll_enable;
+extern int   g_menu_autoscroll_delay;
+
+// Menu handler declarations
 void menu_handle_home_axes(void);
 void menu_handle_set_origin(void);
 void menu_handle_load_file(void);
@@ -19,6 +31,7 @@ void menu_handle_config(void);
 void menu_handle_exit(void);
 
 // Main menu items - using function pointers from above declarations
+// Visibility is controlled by the menu system based on config flags
 MenuItem g_main_items[] = {
     {"Home Axes",       menu_handle_home_axes,     true},
     {"Set Origin",      menu_handle_set_origin,    true},
