@@ -20,6 +20,7 @@
 
 #include <memory>
 #include <cstring>
+#include <bcm2835.h>
 
 #include "Device_t.hpp"
 
@@ -56,5 +57,13 @@ int main(int argc, char* argv[]) {
     if (fillMode) {
         return device->fillWhite();
     }
-    return device->run(showVersion);
+
+    // Bucle principal: ejecuta run() continuamente con delays de 10 segundos.
+    // Como run() invierte direction_ al final (fase de movimiento opposite),
+    // la dirección cambia automaticamente cada 10 segundos.
+    while (true) {
+        device->run(false);  // false = no mostrar versión, ejecutar secuencia completa
+        std::printf("Esperando 10 segundos antes de la próxima secuencia (dirección cambiará)...\n");
+        delay(10000);
+    }
 }

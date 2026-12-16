@@ -188,6 +188,9 @@ private:
 /** @brief Indica si se mostró la presentación inicial. */
     bool presented_ = false;
 
+/** @brief Modo continuo: cambia dirección cada 10 segundos. */
+    bool continuous_ = false;
+
 /** @brief Tipo de límite: 0=Normal Abierto (NO), 1=Normal Cerrado (NC). */
     int limit_type_;
 

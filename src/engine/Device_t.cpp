@@ -44,8 +44,8 @@
 #define STEP_PIN 20   // GPIO_20 - Step pulse (BCM number)
 #define DIR_PIN 21    // GPIO_21 - Direction (BCM number)
 #define ENA_PIN 26    // GPIO_26 - Enable (BCM number)
-#define LIMIT_MIN_PIN 16   // GPIO_16 - Límite mínimo (BCM number)
-#define LIMIT_MAX_PIN 17   // GPIO_17 - Límite máximo (BCM number)
+#define LIMIT_MIN_PIN 4   // GPIO_4 - Límite mínimo (BCM number)
+#define LIMIT_MAX_PIN 18   // GPIO_18 - Límite máximo (BCM number)
 
 // Factor de decremento de velocidad para la búsqueda suave
 #define VELOCITY_DECREMENT_FACTOR 200   // Cuánto reducir el delay cada paso
@@ -193,12 +193,12 @@ int Device_t::run(bool showVersion) {
     std::printf("\n--- INICIO SECUENCIA COMPLETA ---\n");
     std::printf("Fase 1: Buscando límite MÍNIMO (sentido antihorario)...\n");
     std::printf("Fase 2: Buscando límite MÁXIMO (sentido horario)...\n");
-    std::printf("Fase 3: Búsqueda suave de retroceso (10 pasos decreciente)...\n");
+    std::printf("Fase 3: Búsqueda suave de retroceso (10 pasos con velocidad decreciente)...\n");
     std::printf("Fase 4: Moviendo motor al lado opuesto (50 vueltas)...\n");
     std::printf("========================================\n\n");
 
-    // Inicializar la pantalla OLED
-    oled_->OLEDbegin();
+    // Inicializar la pantalla OLED con velocidad I2C y dirección 0x3C
+    oled_->OLEDbegin(626, 0x3C);
 
     // Limpiar buffer
     oled_->OLEDclearBuffer();
