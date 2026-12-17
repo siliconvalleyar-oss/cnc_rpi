@@ -66,6 +66,12 @@ bool stepper_probe_triggered(void);
 // Devuelve 1 = sonda tocada, 0 = termino sin tocar, -1 = detenido por limite.
 int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min);
 
+// Sonda con condicion configurable:
+// expect_triggered = true  -> se detiene cuando la sonda se activa (G38.2/G38.3).
+// expect_triggered = false -> se detiene cuando la sonda se libera (G38.4/G38.5).
+int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
+                            bool expect_triggered);
+
 // Fija la posicion actual (pasos y mm) sin mover motores.
 void stepper_set_position(float x, float y, float z);
 

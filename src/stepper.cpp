@@ -292,6 +292,14 @@ bool stepper_probe_triggered(void) {
 // detiene en cuanto la sonda se activa.
 // Devuelve 1 = sonda tocada, 0 = termino sin tocar, -1 = limite/error.
 int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
+    return stepper_probe_move_mm_ex(dx, dy, dz, feed_mm_min, true);
+}
+
+// Sonda con condicion configurable (grblHAL G38.2..G38.5):
+// expect_triggered = true  -> espera activacion de la sonda.
+// expect_triggered = false -> espera liberacion de la sonda.
+int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
+                            bool expect_triggered) {
     float delta[3] = { dx, dy, dz };
     long dsteps[3] = { 0, 0, 0 };
     int dir[3] = { 0, 0, 0 };
@@ -350,7 +358,8 @@ int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
     int result = 0;
 
     for (long tick = 0; tick < max_steps; tick++) {
-        if (stepper_probe_triggered()) { result = 1; break; }
+        bool trig = stepper_probe_triggered();
+        if (expect_triggered ? trig : !trig) { result = 1; break; }
         if ((tick & 7) == 0) {
             bool hit = false;
             for (int a = 0; a < 3; a++) {
@@ -390,8 +399,10 @@ int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
     g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
-    printf("Sonda: %s en X=%.3f Y=%.3f Z=%.3f\n",
-           result == 1 ? "CONTACTO" : (result == 0 ? "sin contacto" : "DETENIDA por limite"),
+    const char* estado = result < 0 ? "DETENIDA por limite"
+                       : result == 1 ? (expect_triggered ? "CONTACTO" : "LIBERADA")
+                       : (expect_triggered ? "sin contacto" : "sin liberar");
+    printf("Sonda: %s en X=%.3f Y=%.3f Z=%.3f\n", estado,
            g_position.x, g_position.y, g_position.z);
     return result;
 }

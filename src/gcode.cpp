@@ -14,11 +14,14 @@
 #include <string>
 #include <vector>
 
-// Interprete G-code (RS274/NGC basico) para 3 ejes.
-// Soportado: G0 G1 G2 G3 G4 G17-19 G20 G21 G28 G53 G54-59 G80-83 G90 G91
-//            G92 G92.1 G94 G98 G99 (y como no-op: G40 G49 G61 G64 G91.1)
+// Interprete G-code (RS274/NGC basico) para 3 ejes, basado en la semantica
+// de grblHAL (ver docs/LEARNINGS.md).
+// Soportado: G0 G1 G2 G3 G4 G17-19 G20 G21 G28 G30/G30.1 G38.2-38.5 G43.1/G49
+//            G53 G54-59 G80-83 G90 G91 G92 G92.1 G94 G98 G99
+//            (no-op: G40 G61 G64 G91.1)
 //            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M18 M30 M84 M114
-// No soportado (se informa como error): G38.x (probe), G43, G93/G95, G90.1.
+// No soportado (se informa como error): G43/G43.2 (sin tabla de herramientas),
+//            G93/G95, G90.1.
 
 namespace {
 
@@ -37,6 +40,8 @@ struct Modal {
     int  tool = 0, loaded_tool = -1;
     double g5x[6][3] = {};
     double g92[3] = {0, 0, 0};
+    double tlo[3] = {0, 0, 0};         // offset de longitud de herramienta (G43.1)
+    double g30[3] = {0, 0, 0};         // posicion segura secundaria (G30/G30.1)
     double pos[3] = {0, 0, 0};         // posicion de maquina (mm)
     double c_r = 0, c_z = 0, c_q = 0, c_p = 0;
     bool have_r = false, have_z = false;
@@ -57,17 +62,19 @@ struct Words {
 inline bool H(const Words& w, char c) { return w.has[c - 'A']; }
 inline double V(const Words& w, char c) { return w.v[c - 'A']; }
 
-double wco(int a) { return M.g5x[M.cs - 54][a] + M.g92[a]; }
+// Offset total activo: WPos = MPos - g5x - g92 - TLO (igual que grblHAL).
+double wco(int a) { return M.g5x[M.cs - 54][a] + M.g92[a] + M.tlo[a]; }
 
 // Persistencia de cuentas de trabajo G54..G59 en wcs.conf (como grblHAL las
 // guarda en EEPROM; aqui en un archivo junto a cnc.conf).
 void wcs_save(void) {
     FILE* f = fopen("wcs.conf", "w");
     if (!f) return;
-    fprintf(f, "# wcs.conf - offsets de trabajo G54..G59 (mm)\n");
+    fprintf(f, "# wcs.conf - offsets de trabajo G54..G59 y posicion G30 (mm)\n");
     for (int i = 0; i < 6; i++)
         fprintf(f, "G%d %.6f %.6f %.6f\n", 54 + i,
                 M.g5x[i][0], M.g5x[i][1], M.g5x[i][2]);
+    fprintf(f, "G30 %.6f %.6f %.6f\n", M.g30[0], M.g30[1], M.g30[2]);
     fclose(f);
 }
 
@@ -82,6 +89,12 @@ void wcs_load(void) {
         if (sscanf(line, "%15s %lf %lf %lf", name, &x, &y, &z) != 4) continue;
         if (name[0] != 'G') continue;
         int cs = atoi(name + 1);
+        if (cs == 30) {
+            M.g30[0] = x;
+            M.g30[1] = y;
+            M.g30[2] = z;
+            continue;
+        }
         if (cs < 54 || cs > 59) continue;
         M.g5x[cs - 54][0] = x;
         M.g5x[cs - 54][1] = y;
@@ -439,6 +452,8 @@ LineResult to_lr(Res r) { return r == RS_OK ? LR_OK : (r == RS_STOP ? LR_STOP : 
 LineResult exec_words(const Words& w) {
     bool g53 = false, g4 = false, g28 = false, g92 = false, g921 = false;
     bool g10 = false;
+    bool goto_g30 = false, set_g30 = false;
+    int tlo_mode = 0;              // 0 ninguno, -1 G49, +1 G43.1
     int probe_cmd = 0;
     int mot = -1;
     for (int g : w.g) {
@@ -446,12 +461,15 @@ LineResult exec_words(const Words& w) {
             case 0: case 10: case 20: case 30:
             case 800: case 810: case 820: case 830: mot = g; break;
             case 100: g10 = true; break;
-            case 382: case 383: probe_cmd = g; break;
+            case 382: case 383: case 384: case 385: probe_cmd = g; break;
             case 40: g4 = true; break;
             case 170: case 180: case 190: M.plane = g / 10; break;
             case 200: M.metric = false; break;
             case 210: M.metric = true; break;
             case 280: g28 = true; break;
+            case 281: return fail("G28.1 no soportado: G28 hace homing, use G30.1 para posicion segura");
+            case 300: goto_g30 = true; break;
+            case 301: set_g30 = true; break;
             case 530: g53 = true; break;
             case 540: case 550: case 560: case 570: case 580: case 590:
                 M.cs = g / 10; break;
@@ -462,10 +480,13 @@ LineResult exec_words(const Words& w) {
             case 940: break;
             case 980: M.retract_old = true; break;
             case 990: M.retract_old = false; break;
-            case 400: case 490: case 610: case 640: case 911: break;
+            case 431: tlo_mode = 1; break;
+            case 490: tlo_mode = -1; break;
+            case 400: case 610: case 640: case 911: break;
             case 930: case 950: return fail("G%d no soportado (solo G94)", g / 10);
             case 901: return fail("G90.1 no soportado (arcos con IJK incrementales)");
-            case 430: return fail("G43 no soportado");
+            case 430: case 432:
+                return fail("G43/G43.2 no soportado (sin tabla de herramientas); use G43.1 Z<offset>");
             default: return fail("G%g no soportado", g / 10.0);
         }
     }
@@ -490,7 +511,7 @@ LineResult exec_words(const Words& w) {
             if (!H(w, Lc)) continue;
             double v = V(w, Lc) * unit;
             if (L == 2) M.g5x[P - 1][a] = v;
-            else M.g5x[P - 1][a] = M.pos[a] - M.g92[a] - v;
+            else M.g5x[P - 1][a] = M.pos[a] - M.g92[a] - M.tlo[a] - v;
         }
         wcs_save();
         printf("G10 L%d P%d (G%d): X=%.3f Y=%.3f Z=%.3f\n", L, P, 53 + P,
@@ -545,6 +566,47 @@ LineResult exec_words(const Words& w) {
     }
 
     const bool ax = H(w, 'X') || H(w, 'Y') || H(w, 'Z');
+
+    // G43.1 / G49: offset de longitud de herramienta (grblHAL).
+    // WPos = MPos - G5x - G92 - TLO.
+    if (tlo_mode) {
+        if (tlo_mode > 0) {
+            if (mot != -1 || probe_cmd) return fail("G43.1 no puede ir con movimiento en la misma linea");
+            if (!ax) return fail("G43.1 requiere eje (ej. G43.1 Z-12.5)");
+            for (int a = 0; a < 3; a++) {
+                char L = (char)('X' + a);
+                if (H(w, L)) M.tlo[a] = V(w, L) * unit;
+            }
+            printf("G43.1: offset de herramienta X=%.3f Y=%.3f Z=%.3f\n",
+                   M.tlo[0], M.tlo[1], M.tlo[2]);
+        } else {
+            for (int a = 0; a < 3; a++) M.tlo[a] = 0;
+            printf("G49: offset de herramienta cancelado\n");
+        }
+    }
+
+    // G30.1 guarda la posicion de maquina actual como posicion segura;
+    // G30 va a esa posicion (o solo a los ejes indicados).
+    if (set_g30) {
+        gcode_sync_position();
+        for (int a = 0; a < 3; a++) M.g30[a] = M.pos[a];
+        wcs_save();
+        printf("G30.1: posicion segura guardada X=%.3f Y=%.3f Z=%.3f\n",
+               M.g30[0], M.g30[1], M.g30[2]);
+        return LR_OK;
+    }
+    if (goto_g30) {
+        if (g53) return fail("G53 no permitido con G30");
+        double t[3] = { M.g30[0], M.g30[1], M.g30[2] };
+        if (ax) {
+            for (int a = 0; a < 3; a++) {
+                if (!H(w, (char)('X' + a))) t[a] = M.pos[a];
+            }
+        }
+        if ((r = motion_to(t, 0.0, true)) != RS_OK) return to_lr(r);
+        return LR_OK;
+    }
+
     if (g921) {
         for (int a = 0; a < 3; a++) M.g92[a] = 0;
     }
@@ -553,19 +615,25 @@ LineResult exec_words(const Words& w) {
         for (int a = 0; a < 3; a++) {
             char L = (char)('X' + a);
             if (!H(w, L)) continue;
-            M.g92[a] = M.pos[a] - M.g5x[M.cs - 54][a] - V(w, L) * unit;
+            M.g92[a] = M.pos[a] - M.g5x[M.cs - 54][a] - M.tlo[a] - V(w, L) * unit;
         }
     }
     if (g28) {
         if ((r = do_home(w)) != RS_OK) return to_lr(r);
     }
 
-    // Sonda G38.2 (error si no toca) / G38.3 (toque o fin sin error).
+    // Sonda G38.2..G38.5:
+    //   38.2/38.3: esperan activacion (error / sin error si no toca).
+    //   38.4/38.5: esperan liberacion (error / sin error si no se libera).
     if (probe_cmd) {
+        const bool expect = (probe_cmd == 382 || probe_cmd == 383);
+        const int sub = probe_cmd % 10;
         if (g53) return fail("G53 no permitido con sonda");
         if (cnf.probe_pin < 0) return fail("Sonda no configurada (probe_pin = -1)");
-        if (stepper_probe_triggered()) return fail("Sonda activa antes de mover");
-        if (!ax) return fail("G38.%d sin ejes", probe_cmd == 382 ? 2 : 3);
+        if (expect && stepper_probe_triggered()) return fail("Sonda activa antes de mover");
+        if (!expect && !stepper_probe_triggered())
+            return fail("G38.%d: la sonda no esta activa al inicio", sub);
+        if (!ax) return fail("G38.%d sin ejes", sub);
         double t[3];
         calc_target(w, false, unit, t);
         if (cnf.soft_limits) {
@@ -579,14 +647,19 @@ LineResult exec_words(const Words& w) {
             }
         }
         gcode_sync_position();
-        int pr = stepper_probe_move_mm((float)(t[0] - M.pos[0]), (float)(t[1] - M.pos[1]),
-                                        (float)(t[2] - M.pos[2]), (float)M.feed);
+        int pr = stepper_probe_move_mm_ex((float)(t[0] - M.pos[0]), (float)(t[1] - M.pos[1]),
+                                          (float)(t[2] - M.pos[2]), (float)M.feed, expect);
         gcode_sync_position();
         if (pr < 0) return fail("Sonda: movimiento detenido por limite");
         gcode_parser_report_position();
         if (pr == 1) return LR_OK;
-        if (probe_cmd == 382) return fail("G38.2: la sonda no toco el material");
-        printf("G38.3: sin contacto\n");
+        if (expect) {
+            if (sub == 2) return fail("G38.2: la sonda no toco el material");
+            printf("G38.3: sin contacto\n");
+        } else {
+            if (sub == 4) return fail("G38.4: la sonda no se libero");
+            printf("G38.5: sin liberacion\n");
+        }
         return LR_OK;
     }
 
@@ -677,6 +750,11 @@ void gcode_parser_init(void) {
     modal_reset();
     memset(M.g5x, 0, sizeof M.g5x);
     memset(M.g92, 0, sizeof M.g92);
+    memset(M.tlo, 0, sizeof M.tlo);
+    // G30 por defecto: esquina de homing (0 o recorrido maximo segun home_dir).
+    M.g30[0] = cnf.x_home_dir < 0 ? 0.0 : cnf.x_max_travel;
+    M.g30[1] = cnf.y_home_dir < 0 ? 0.0 : cnf.y_max_travel;
+    M.g30[2] = cnf.z_home_dir < 0 ? 0.0 : cnf.z_max_travel;
     wcs_load();
     gcode_sync_position();
     g_line = 0;
@@ -721,8 +799,9 @@ void gcode_mpos_to_wpos(const float m[3], float w[3]) {
 void gcode_set_origin_here(void) {
     gcode_sync_position();
     for (int a = 0; a < 3; a++) {
-        M.g5x[M.cs - 54][a] = M.pos[a];
+        // WPos = MPos - G5x - G92 - TLO = 0 -> G5x = MPos - TLO (con G92 = 0)
         M.g92[a] = 0;
+        M.g5x[M.cs - 54][a] = M.pos[a] - M.tlo[a];
     }
     wcs_save();
 }
