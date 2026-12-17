@@ -17,11 +17,11 @@
  * - La configuración del motor se guarda en un archivo JSON al final de la secuencia.
  *
  * Conexión con el driver TB6600:
- *   - ENA (Enable) -> GPIO_26 (BCM26)
- *   - DIR (Direction) -> GPIO_21 (BCM21)
- *   - PUL (Step) -> GPIO_20 (BCM20)
- *   - Límite mínimo -> GPIO_16 (BCM16)
- *   - Límite máximo -> GPIO_17 (BCM17)
+ *   - ENA (Enable) -> GPIO_17 (BCM17)
+ *   - DIR (Direction) -> GPIO_27 (BCM27)
+ *   - PUL (Step) -> GPIO_22 (BCM22)
+ *   - Límite mínimo -> GPIO_4 (BCM4)
+ *   - Límite máximo -> GPIO_18 (BCM18)
  *
  * Microstepping: 8 pulses por paso, 1600 pulses por revolución (NEMA17).
  *
@@ -43,11 +43,11 @@
 #include <nlohmann/json.hpp>
 
 // Definiciones de pines y configuración
-#define STEP_PIN 20   // GPIO_20 - Step pulse (BCM number)
-#define DIR_PIN 21    // GPIO_21 - Direction (BCM number)
-#define ENA_PIN 26    // GPIO_26 - Enable (BCM number)
-#define LIMIT_MIN_PIN 18   // GPIO_4 - Límite mínimo (BCM number)
-#define LIMIT_MAX_PIN 4   // GPIO_18 - Límite máximo (BCM number)
+#define STEP_PIN 22   // GPIO_22 - PUL+ X (BCM number)
+#define DIR_PIN 27    // GPIO_27 - DIR+ X (BCM number)
+#define ENA_PIN 17    // GPIO_17 - EN+ X (BCM number)
+#define LIMIT_MIN_PIN 4    // GPIO_4 - Límite mínimo (BCM number)
+#define LIMIT_MAX_PIN 18   // GPIO_18 - Límite máximo (BCM number)
 
 // Factor de decremento de velocidad para la búsqueda suave
 #define VELOCITY_DECREMENT_FACTOR 200   // Cuánto reducir el delay cada paso
