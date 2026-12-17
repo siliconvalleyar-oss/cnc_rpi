@@ -13,11 +13,11 @@ lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code
 - **Homing** Z, X, Y con búsqueda rápida, pull-off configurable y aproximación lenta.
 - **OLED** con refresco periódico en hilo aparte: la posición X/Y/Z se ve en vivo
   mientras los motores se mueven.
-- **G-code** (RS274/NGC básico):
+- **G-code** (RS274/NGC básico, semántica grblHAL):
   - G0/G1 modales, G2/G3 (I/J/K o R, planos G17/18/19), G4, G20/G21, G90/G91.
-  - G28, G53, G54–G59, G92/G92.1, G10 L2/L20.
-  - Ciclos G80–G83.
-  - **Sonda G38.2/G38.3** (pin y polaridad configurables).
+  - G28 (homing), G30/G30.1 (posición segura), G53, G54–G59, G92/G92.1, G10 L2/L20.
+  - G43.1/G49 (offset de herramienta en Z) y ciclos G80–G83.
+  - **Sonda G38.2–G38.5** (toque y liberación; pin y polaridad configurables).
   - M0/M1 pausa, M2/M30 fin, M3/M4/M5 husillo, M6 cambio de herramienta,
     M7/M8/M9/M10/M11 refrigerante, M18/M84, M114.
   - Durante la ejecución: `p` + Enter pausa/reanuda, `q` + Enter detiene.

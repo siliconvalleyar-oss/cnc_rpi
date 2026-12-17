@@ -22,16 +22,17 @@ No hay Raspberry Pi/CNC en el entorno de desarrollo. Probar en la máquina:
 
 ## 2. G-code — códigos pendientes (P1/P2)
 
-Estado actual: G0/G1/G2/G3, G4, G17–G19, G20/G21, G28, G40/G49/G61/G64/G80–G83,
-G90/G91, G92/G92.1, G94, G98/G99, G53–G59, G10 L2/L20, G38.2/G38.3;
-M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
+Estado actual: G0/G1/G2/G3, G4, G17–G19, G20/G21, G28, G30/G30.1, G38.2–G38.5,
+G40/G43.1/G49/G61/G64/G80–G83, G90/G91, G92/G92.1, G94, G98/G99, G53–G59,
+G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
 
-- [ ] **[P1]** `G43` / `G49` / `G43.1` (offset de longitud de herramienta en Z).
-  - Modal `tlo`, aplicado al convertir WPos ↔ MPos; persistir en `cnc.conf` o `wcs.conf`.
-  - `G43.1 Z<offset>` fija el offset; `G49` lo pone a 0.
-  - Afecta `gcode_mpos_to_wpos`, `gcode_set_origin_here`, `G10 L20`, soft limits y display.
-- [ ] **[P2]** `G28.1` / `G30` / `G30.1` (posiciones guardadas de aproximación/descanso).
-  - Persistir en archivo (`wcs.conf` o nuevo `positions.conf`).
+- [x] **[P1]** `G49` / `G43.1` (offset de longitud de herramienta). Implementado en
+  `src/gcode.cpp`: `WPos = MPos - G5x - G92 - TLO`; `G43.1 Z<offset>` y `G49`.
+  - `G43`/`G43.2` requieren tabla de herramientas: devuelven error claro.
+- [x] **[P2]** `G30` / `G30.1` (posición segura secundaria persistida en `wcs.conf`).
+  - `G28` mantiene el homing físico actual; `G28.1` devuelve error explicativo.
+- [x] **[P2]** `G38.4` / `G38.5` (sonda: liberación de contacto) implementados en
+  `src/stepper.cpp` (`stepper_probe_move_mm_ex`) y `src/gcode.cpp`.
 - [ ] **[P2]** `G90.1` / `G91.1` (centro de arco I/J/K absoluto/incremental) y `G93`/`G95` o error claro.
 - [ ] **[P2]** `M62`–`M65` (salidas digitales auxiliares configurables) si se agrega hardware.
 - [ ] **[P3]** Subprogramas `M98`/`M99`, bucles O-word y variables.
