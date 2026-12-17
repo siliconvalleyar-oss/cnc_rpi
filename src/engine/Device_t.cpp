@@ -58,7 +58,6 @@
 #define LIMIT_Z_INIT 16  // GPIO_16 - Límite inicial eje Z
 #define LIMIT_Z_END 20   // GPIO_20 - Límite final eje Z
 
-#define BEEP_PIN 12      // GPIO_12 - Beep
 
 // Factor de decremento de velocidad para la búsqueda suave
 #define VELOCITY_DECREMENT_FACTOR 200   // Cuánto reducir el delay cada paso
@@ -302,7 +301,7 @@ void Device_t::disableMotor(char axis) {
     bcm2835_gpio_write(enaPin, HIGH);
 }
 
-// Beep en GPIO12
+// Beep en GPIO0
 void beep(int duration) {
     static bool init = false;
     if (!init) {
@@ -313,7 +312,7 @@ void beep(int duration) {
         init = true;
     }
     // Configurar GPIO12 como salida
-    bcm2835_gpio_fsel(12, BCM2835_GPIO_FSEL_OUTP);
+    bcm2835_gpio_fsel(0, BCM2835_GPIO_FSEL_OUTP);
     // Número de pulsos para el beep (aprox. 1kHz con nuestro delay)
     int pulses = duration * 1000 / 200; // 200µs por ciclo = ~1kHz
     for (int i = 0; i < pulses; i++) {

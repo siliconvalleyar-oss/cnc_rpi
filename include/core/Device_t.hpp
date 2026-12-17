@@ -308,6 +308,6 @@ private:
 #define LIMIT_Z_INIT 16 // GPIO16 - Límite inicial eje Z
 #define LIMIT_Z_END 20  // GPIO20 - Límite final eje Z
 
-#define BEEP_PIN 12     // GPIO12 - Beep
+#define BEEP_PIN 0     // GPIO0 - Beep
 
 #endif // DEVICE_T_HPP
