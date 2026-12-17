@@ -59,6 +59,12 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
 // (para homing/jog interno).
 void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min);
 
+// Movimiento relativo de un eje que se detiene en el paso exacto en que el
+// final de carrera del sentido de avance se activa (para homing suave).
+// Devuelve true si se detuvo por el limite; moved_mm recibe lo recorrido.
+bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
+                                  float* moved_mm);
+
 // Sonda: true si la entrada de sonda (probe_pin) esta activa.
 bool stepper_probe_triggered(void);
 

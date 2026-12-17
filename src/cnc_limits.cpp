@@ -15,12 +15,12 @@ static bool g_all_homed = false;
 
 // Default homing parameters
 static HomingParams g_homing_defaults[3] = {
-    // X axis: seek 500 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
-    {500.0f, 100.0f, 5.0f, true, true},
-    // Y axis: seek 500 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
-    {500.0f, 100.0f, 5.0f, true, true},
-    // Z axis: seek 200 mm/min, locate 50 mm/min, pull-off 10 mm, min limit, active low
-    {200.0f, 50.0f, 10.0f, true, true}
+    // X axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
+    {1000.0f, 250.0f, 5.0f, true, true},
+    // Y axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
+    {1000.0f, 250.0f, 5.0f, true, true},
+    // Z axis: seek 400 mm/min, locate 100 mm/min, pull-off 10 mm, min limit, active low
+    {400.0f, 100.0f, 10.0f, true, true}
 };
 
 static bool limit_polarity(int override_val, bool global_active_low) {
@@ -188,8 +188,6 @@ bool limits_homming_axis(int axis) {
 
     bool toward_min = params.use_min_limit;
     int dir = toward_min ? -1 : 1;
-    float block_fast = 2.0f;   // mm por comprobacion en busqueda rapida
-    float block_slow = 0.2f;   // mm por comprobacion en aproximacion lenta
 
     printf("Homing eje %d (%s), recorrido max %.1f mm\n",
            axis, toward_min ? "min" : "max", max_mm);
@@ -197,19 +195,12 @@ bool limits_homming_axis(int axis) {
     stepper_set_enable(true);
     g_homing_state[axis] = HOMING_SEEK;
 
-    // 1) Aproximacion rapida hasta el interruptor (timeout por distancia).
-    float traveled = 0.0f;
+    // 1) Aproximacion rapida hasta el interruptor. Se detiene en el paso
+    // exacto en que el final se activa (timeout por distancia).
     bool found = false;
     float limit_dist = max_mm + params.pull_off_distance + 10.0f;
-    while (traveled < limit_dist) {
-        stepper_move_raw_mm(axis, dir * block_fast, params.speed_seek);
-        traveled += block_fast;
-        if ((toward_min && limits_min_triggered(axis)) ||
-            (!toward_min && limits_max_triggered(axis))) {
-            found = true;
-            break;
-        }
-    }
+    found = stepper_move_raw_until_limit(axis, dir * limit_dist,
+                                         params.speed_seek, NULL);
     if (!found) {
         printf("Homing eje %d: timeout (no se encontro el interruptor)\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
@@ -221,20 +212,11 @@ bool limits_homming_axis(int axis) {
     g_homing_state[axis] = HOMING_PULLOFF;
     stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
 
-    // 3) Aproximacion lenta hasta el interruptor.
+    // 3) Aproximacion lenta hasta el interruptor (parada por paso).
     g_homing_state[axis] = HOMING_LOCATE;
-    traveled = 0.0f;
-    found = false;
     float locate_dist = params.pull_off_distance + 10.0f;
-    while (traveled < locate_dist) {
-        stepper_move_raw_mm(axis, dir * block_slow, params.speed_locate);
-        traveled += block_slow;
-        if ((toward_min && limits_min_triggered(axis)) ||
-            (!toward_min && limits_max_triggered(axis))) {
-            found = true;
-            break;
-        }
-    }
+    found = stepper_move_raw_until_limit(axis, dir * locate_dist,
+                                         params.speed_locate, NULL);
     if (!found) {
         printf("Homing eje %d: timeout en aproximacion lenta\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
