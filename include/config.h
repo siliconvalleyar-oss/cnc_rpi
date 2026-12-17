@@ -5,9 +5,9 @@
 
 // === PIN ASSIGNMENTS ===
 // Stepper motor drivers
-#define STEP_PIN_X    22  // GPIO22 - PUL+ X axis
-#define DIR_PIN_X     27  // GPIO27 - DIR+ X axis
-#define EN_PIN_X      17  // GPIO17 - EN+ X axis
+#define STEP_PIN_X    20  // GPIO20 - PUL+ X axis
+#define DIR_PIN_X     21  // GPIO21 - DIR+ X axis
+#define EN_PIN_X      26  // GPIO26 - EN+ X axis
 
 // Limit switches
 #define LIMIT_X_MIN   4   // GPIO4 - X init limit
