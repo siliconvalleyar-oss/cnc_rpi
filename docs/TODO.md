@@ -73,3 +73,51 @@ G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
 - [ ] **[P2]** Actualizar `docs/HARDWARE.md` con pines reales, `cnc.conf` y pasos de deploy.
 - [ ] **[P3]** Bump de versión en `VERSION` y `--version` al cerrar hitos.
 - [ ] **[P3]** Verificar script `scripts/build_remote.sh` / `deploy.sh` con la nueva build (`-pthread`, sin bcm2835).
+
+## 6. Analisis del driver RP2040 (grblHAL) — `tmp/RP2040`
+
+Se reviso `tmp/RP2040` (driver HAL de grblHAL para Raspberry Pi Pico / RP2040).
+Nota: en esa copia los subdirectorios `grbl/`, `motors/`, `plugins/`, `spindle/`,
+`sdcard/` y `keypad/` estan vacios; solo esta el driver de hardware. Las funciones
+del nucleo (planificador, aceleracion, homing, etc.) no estan en esa carpeta.
+
+Que aporta ese driver y que conviene trasladar a este firmware:
+
+- [ ] **[P1]** Generacion de STEP por hardware (PIO en RP2040, `driverPIO.pio`,
+  `driver.c` con ajustes `PIO_STEP_ADJ`/`PIO_RATE_ADJ`). En Raspberry Pi no hay PIO,
+  pero el concepto es importante: hoy el STEP se genera por software con `ioctl` y
+  `sleep` y tiene jitter, lo que causa ruido y vibracion en los motores. Opciones:
+  mover la generacion de pulsos a un hilo de tiempo real dedicado o usar un RP2040
+  como generador de STEP/DIR.
+- [ ] **[P1]** Planificador de movimiento con aceleracion/deceleracion (ya listado
+  en la seccion 3; el driver confirma que el movimiento real de grblHAL depende de
+  ese nucleo, no esta en `tmp/RP2040`).
+- [ ] **[P2]** Lectura de finales de carrera y sonda por interrupcion (IRQ) en vez
+  de consulta por `ioctl` en cada paso (`pinEnableIRQ` en `pico_cnc.c`/`driver.c`).
+  Reduce latencia y tiempo perdido durante homing.
+- [ ] **[P2]** Husillo con PWM y direccion (M3/M4/S): `driver_spindles.c` soporta
+  PWM, enable y dir. Nuestro firmware hoy solo tiene salida on/off para husillo y
+  refrigerante. Implementar solo si el hardware usa variador o modulo PWM.
+- [ ] **[P2]** Entradas de seguridad: safety door y estop (`driver.json`, caps
+  `safety_door` y `estop`). Agregar parada de emergencia por hardware y pausa por
+  puerta si se cablea la entrada.
+- [ ] **[P2]** Limites configurables por pin: polaridad, pull-up/pull-down/invertido
+  (`gpio_in_cfg` en `pico_cnc.c`). Hoy los finales usan pull-up fijo y polaridad
+  global o por eje; se podria hacer por pin en `cnc.conf`.
+- [ ] **[P3]** Ejes ganged y auto-square (`X_GANGED`, `Y_GANGED`, `X_AUTO_SQUARE`
+  en `my_machine.h`). Util si se agrega un segundo motor en X o Y; no hace falta
+  para la maquina actual de 3 ejes y un motor por eje.
+- [ ] **[P3]** MPG (volante manual) y teclado I2C (`MPG_ENABLE`, `KEYPAD_ENABLE`).
+  Mejora de operacion manual; no es prioridad frente al OLED y el menu actual.
+- [ ] **[P3]** Ejecucion desde tarjeta SD, WiFi/Telnet/WebUI, macros y M200 feed
+  override (`driver.json`, `SDCARD_ENABLE`, `WEBUI_ENABLE`, `FEED_OVERRIDE_ENABLE`).
+  Nuestro firmware lee archivos del sistema de archivos de la Pi y ya tiene
+  override desde el menu; sumar red/SD seria comodidad, no necesidad.
+- [ ] **[P3]** Soporte Trinamic (TMC2130) y BLTouch: no aplica con drivers TB6600
+  y sonda simple. Descartado salvo cambio de hardware.
+- [ ] **[P3]** Persistencia en EEPROM/FRAM: no hace falta, `cnc.conf` y `wcs.conf`
+  cubren la configuracion.
+
+Resumen: lo de mayor valor de ese codigo es la generacion de pulsos precisa y la
+lectura de sensores por interrupcion. Lo demas son funciones de hardware o
+extras que solo conviene agregar si se instala el hardware correspondiente.

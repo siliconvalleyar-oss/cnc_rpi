@@ -442,6 +442,7 @@ Res do_home(const Words& w) {
         }
     }
     gcode_sync_position();
+    stepper_set_enable(false);
     if (!ok) return RS_STOP;
     return RS_OK;
 }
@@ -765,6 +766,7 @@ void gcode_parser_init(void) {
 void gcode_parser_shutdown(void) {
     spindle_apply(false);
     coolant_apply(false);
+    stepper_set_enable(false);
 }
 
 void gcode_sync_position(void) {
@@ -829,7 +831,9 @@ void gcode_parser_report_position(void) {
 bool gcode_exec_line(const char* line) {
     g_line = 0;
     g_stop = false;
-    return exec_text(line) != LR_ERR;
+    bool ok = exec_text(line) != LR_ERR;
+    stepper_set_enable(false);
+    return ok;
 }
 
 bool gcode_parser_process_file(const char* filename) {

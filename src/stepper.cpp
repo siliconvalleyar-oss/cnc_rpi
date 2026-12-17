@@ -404,6 +404,7 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
                        : (expect_triggered ? "sin contacto" : "sin liberar");
     printf("Sonda: %s en X=%.3f Y=%.3f Z=%.3f\n", estado,
            g_position.x, g_position.y, g_position.z);
+    stepper_set_enable(false);
     return result;
 }
 

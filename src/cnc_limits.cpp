@@ -279,6 +279,7 @@ void limits_home_all(void) {
     }
 
     gcode_sync_position();
+    stepper_set_enable(false);   // liberar drivers al terminar el homing
     printf("All axes homed\n");
 }
 

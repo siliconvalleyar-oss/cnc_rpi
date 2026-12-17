@@ -175,6 +175,7 @@ static void action_home_axis(void) {
     }
     printf("Homing eje %s...\n", g_axis_names[a]);
     bool ok = limits_homming_axis(a);
+    stepper_set_enable(false);
     sync_parser_to_stepper();
     printf("Homing eje %s: %s\n", g_axis_names[a], ok ? "OK" : "TIMEOUT");
     app_refresh_display();
@@ -207,6 +208,7 @@ static void action_jog(void) {
     if (!stepper_move_linear_mm(dx, dy, dz, cnf.default_feed)) {
         printf("Movimiento detenido por final de carrera.\n");
     }
+    stepper_set_enable(false);
     sync_parser_to_stepper();
 
     p = stepper_get_position();
@@ -239,6 +241,7 @@ static void action_goto_origin(void) {
     bool ok = stepper_move_linear_mm(0.0f, 0.0f, zup - p.z, cnf.default_feed);
     if (ok) ok = stepper_move_linear_mm(o[0] - p.x, o[1] - p.y, 0.0f, cnf.default_feed);
     if (ok) ok = stepper_move_linear_mm(0.0f, 0.0f, o[2] - zup, cnf.default_feed);
+    stepper_set_enable(false);
     sync_parser_to_stepper();
     printf(ok ? "En origen de trabajo.\n" : "Movimiento detenido por final de carrera.\n");
     app_refresh_display();
