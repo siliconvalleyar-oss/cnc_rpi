@@ -1,5 +1,6 @@
 #include "menu.h"
 #include "config.h"
+#include "beep.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -412,16 +413,17 @@ void menu_run(void) {
 
         int opt = atoi(buf);
         switch (opt) {
-            case 1: show_status(); break;
-            case 2: action_home_all(); break;
-            case 3: action_home_axis(); break;
-            case 4: action_jog(); break;
-            case 5: action_set_origin(); break;
-            case 6: action_goto_origin(); break;
-            case 7: action_run_file(); break;
-            case 8: action_config(); break;
-            case 9: action_limits(); break;
+            case 1: show_status(); beep_ok(); break;
+            case 2: action_home_all(); beep_ok(); break;
+            case 3: action_home_axis(); beep_ok(); break;
+            case 4: action_jog(); beep_ok(); break;
+            case 5: action_set_origin(); beep_ok(); break;
+            case 6: action_goto_origin(); beep_ok(); break;
+            case 7: action_run_file(); beep_ok(); break;
+            case 8: action_config(); beep_ok(); break;
+            case 9: action_limits(); beep_ok(); break;
             case 0: {
+                beep_exit();
                 printf("Saliendo. Apagando motores...\n");
                 gcode_parser_shutdown();
                 stepper_set_enable(false);
@@ -431,6 +433,7 @@ void menu_run(void) {
                 break;
             }
             default:
+                beep_error();
                 printf("Opcion invalida. Elija 0-9.\n");
                 break;
         }

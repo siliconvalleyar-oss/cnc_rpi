@@ -34,13 +34,13 @@ void limits_init(void) {
     g_limits[0].max_active_low = active_low;
 
     // Initialize Y axis limits (from config.h defaults)
-    g_limits[1].gpio_min = LIMIT_Y_MIN;   // GPIO25 (default)
-    g_limits[1].gpio_max = LIMIT_Y_MAX;   // GPIO27 (default)
+    g_limits[1].gpio_min = LIMIT_Y_MIN;   // GPIO23
+    g_limits[1].gpio_max = LIMIT_Y_MAX;   // GPIO24
     g_limits[1].min_active_low = active_low;
     g_limits[1].max_active_low = active_low;
 
     // Initialize Z axis limits (from config.h defaults)
-    g_limits[2].gpio_min = LIMIT_Z_MIN;  // Z min: GPIO13
+    g_limits[2].gpio_min = LIMIT_Z_MIN;  // Z min: GPIO16
     g_limits[2].gpio_max = LIMIT_Z_MAX;  // Z max: GPIO16
     g_limits[2].min_active_low = active_low;
     g_limits[2].max_active_low = active_low;

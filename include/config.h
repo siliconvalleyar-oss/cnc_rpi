@@ -5,32 +5,35 @@
 
 // === PIN ASSIGNMENTS ===
 // Stepper motor drivers
-#define STEP_PIN_X    20  // GPIO20 - Step TB6600 X axis
-#define DIR_PIN_X     21  // GPIO21 - Dir TB6600 X axis
-#define EN_PIN_X      26  // GPIO26 - Enable + TB6600 X axis
+#define STEP_PIN_X    22  // GPIO22 - PUL+ X axis
+#define DIR_PIN_X     27  // GPIO27 - DIR+ X axis
+#define EN_PIN_X      17  // GPIO17 - EN+ X axis
 
 // Limit switches
-#define LIMIT_X_MIN   4   // GPIO4 - X min limit
-#define LIMIT_X_MAX   18  // GPIO18 - X max limit
+#define LIMIT_X_MIN   4   // GPIO4 - X init limit
+#define LIMIT_X_MAX   18  // GPIO18 - X end limit
 
-// Configurable Y axis pins (default - user can redefine)
-#define STEP_PIN_Y    22  // Default GPIO22 - Step Y axis
-#define DIR_PIN_Y     23  // Default GPIO23 - Dir Y axis
-#define EN_PIN_Y      24  // Default GPIO24 - Enable Y axis
-#define LIMIT_Y_MIN   25  // Default GPIO25 - Y min limit
-#define LIMIT_Y_MAX   27  // Default GPIO27 - Y max limit
+// Default Y axis pins
+#define STEP_PIN_Y    13  // GPIO13 - PUL+ Y axis
+#define DIR_PIN_Y     6   // GPIO6  - DIR+ Y axis
+#define EN_PIN_Y      5   // GPIO5  - EN+ Y axis
+#define LIMIT_Y_MIN   23  // GPIO23 - Y init limit
+#define LIMIT_Y_MAX   24  // GPIO24 - Y end limit
 
 // Z axis pins (valid GPIO 0-27). GPIO28-32 do NOT exist on the 40-pin header.
-#define STEP_PIN_Z    5   // GPIO5  - Step Z axis
-#define DIR_PIN_Z     6   // GPIO6  - Dir Z axis
-#define EN_PIN_Z      12  // GPIO12 - Enable Z axis
-#define LIMIT_Z_MIN   13  // GPIO13 - Z min limit
-#define LIMIT_Z_MAX   16  // GPIO16 - Z max limit
+#define STEP_PIN_Z    21  // GPIO21 - PUL+ Z axis
+#define DIR_PIN_Z     26  // GPIO26 - DIR+ Z axis
+#define EN_PIN_Z      19  // GPIO19 - EN+ Z axis
+#define LIMIT_Z_MIN   16  // GPIO16 - Z init limit
+#define LIMIT_Z_MAX   20  // GPIO20 - Z end limit
 
 // Spindle and coolant outputs default pins (level configurable in cnc.conf)
-// GPIO17 y GPIO19 estan libres en el header de 40 pines.
-#define SPINDLE_PIN   19  // GPIO19 - Rele/SSR del husillo (M3/M4/M5)
-#define COOLANT_PIN   17  // GPIO17 - Rele/SSR del refrigerante (M7/M8/M9)
+// GPIO14 y GPIO15 estan libres en el header de 40 pines.
+#define SPINDLE_PIN   14  // GPIO14 - Rele/SSR del husillo (M3/M4/M5)
+#define COOLANT_PIN   15  // GPIO15 - Rele/SSR del refrigerante (M7/M8/M9)
+
+// Beep/buzzer de avisos del menu (activo en alto por defecto)
+#define BEEP_PIN      0   // GPIO0 - Buzzer del menu
 
 // === TRAVEL LIMITS (mm) ===
 #define X_MAX_TRAVEL  200.0  // X axis maximum travel in mm
@@ -132,6 +135,10 @@ typedef struct {
     int  coolant_pin;
     int  spindle_level;       // nivel GPIO que ENCIENDE (0/1)
     int  coolant_level;
+
+    // Beep / buzzer de avisos del menu (-1 = sin beep)
+    int  beep_pin;
+    int  beep_level;          // nivel GPIO que ACTIVA el beep (0/1)
 
     // Archivos
     char gcode_dir[128];

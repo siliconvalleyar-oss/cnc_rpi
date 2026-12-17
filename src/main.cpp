@@ -16,6 +16,7 @@
 #include "stepper.h"
 #include "cnc_limits.h"
 #include "oled_driver.h"
+#include "beep.h"
 #include "gcode.h"
 #include "menu.h"
 
@@ -103,6 +104,9 @@ static void app_init_hardware(void) {
     printf("Initializing stepper motors...\n");
     stepper_init();
     printf("Stepper motors initialized\n");
+
+    // Beep/buzzer de avisos del menu
+    beep_init();
 
     // Initialize limit switches
     printf("Initializing limit switches...\n");

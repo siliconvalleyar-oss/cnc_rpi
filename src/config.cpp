@@ -48,6 +48,9 @@ void config_set_defaults(CncConfig* c) {
     c->spindle_level = 1;  // activo en alto
     c->coolant_level = 1;
 
+    c->beep_pin = BEEP_PIN;
+    c->beep_level = 1;  // activo en alto
+
     snprintf(c->gcode_dir, sizeof(c->gcode_dir), "%s", GCODE_DIR);
 }
 
@@ -122,6 +125,8 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_I("coolant_pin", coolant_pin);
     ADD_I("spindle_level", spindle_level);
     ADD_I("coolant_level", coolant_level);
+    ADD_I("beep_pin", beep_pin);
+    ADD_I("beep_level", beep_level);
     ADD_S("gcode_dir", gcode_dir);
 #undef ADD_F
 #undef ADD_B
