@@ -10,7 +10,7 @@
 #define EN_PIN_X      22  // GPIO22 - EN+ X axis
 
 // Limit switches
-#define LIMIT_X_MIN   17  // GPIO17 - X init limit
+#define LIMIT_X_MIN   4   // GPIO4  - X init limit
 #define LIMIT_X_MAX   27  // GPIO27 - X end limit
 
 // Default Y axis pins
