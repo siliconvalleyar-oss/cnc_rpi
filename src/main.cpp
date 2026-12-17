@@ -8,7 +8,7 @@
 #include <signal.h>
 #include <pthread.h>
 
-// GPIO HAL header (replaces bcm2835)
+// GPIO HAL header (GPIO por /dev/gpiochip, sin bcm2835)
 #include "gpio_hal.h"
 
 // Project headers
@@ -37,19 +37,19 @@ static volatile SystemState g_system_state = SYS_IDLE;
 // Flag for clean shutdown
 static volatile bool g_running = true;
 
-// Auto-home on start configuration
-static bool g_auto_home_on_start = true;
-
 // Global configuration (declared extern in config.h, editable from the menu)
-CncConfig cnf = {
-    X_STEPS_PER_MM, Y_STEPS_PER_MM, Z_STEPS_PER_MM,
-    X_MAX_TRAVEL, Y_MAX_TRAVEL, Z_MAX_TRAVEL,
-    DEFAULT_FEED_RATE
-};
+CncConfig cnf;
 
 // Current positions
 static CncPosition g_mpos = {0, 0, 0};  // Machine position (absolute)
 static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
+
+// Hilo que refresca el OLED periodicamente para que la posicion se vea
+// mientras los motores se mueven (menu o ejecucion de G-code bloquean el hilo principal).
+static pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool g_display_running = false;
+static pthread_t g_display_thread;
+static void app_refresh_display_unlocked(void);
 
 // Signal handler for clean shutdown
 static void handle_signal(int sig) {
@@ -57,7 +57,8 @@ static void handle_signal(int sig) {
     g_running = false;
 
     // Safe shutdown sequence
-    stepper_set_enable(false);     // Disable steppers
+    gcode_parser_shutdown();     // Spindle and coolant off
+    stepper_set_enable(false);   // Disable steppers
     oled.clear();                // Clear OLED
     oled.update();               // Update display
     gpio_hal_close();            // Close GPIO
@@ -72,7 +73,7 @@ static void handle_signal(int sig) {
 // Initialize all hardware subsystems
 // Order: GPIO -> OLED -> Stepper -> Limits -> G-code -> Menu
 static void app_init_hardware(void) {
-    // Initialize GPIO HAL (using libgpiod / /dev/mem, no bcm2835)
+    // Initialize GPIO HAL (/dev/gpiochip via uAPI v2, no bcm2835)
     printf("Initializing GPIO HAL...\n");
     if (!gpio_hal_init()) {
         printf("Error: GPIO HAL initialization failed\n");
@@ -124,9 +125,12 @@ static void app_init_hardware(void) {
 }
 
 // Refresca el OLED con la posicion actual de los 3 ejes.
-// Se usa desde main y desde el menu de consola.
-void app_refresh_display(void) {
+// Se usa desde main, el menu de consola y el hilo de pantalla.
+static void app_refresh_display_unlocked(void) {
     CncPosition p = stepper_get_position();
+    float mp[3] = { p.x, p.y, p.z };
+    float wp[3];
+    gcode_mpos_to_wpos(mp, wp);
     char line[24];
 
     oled.clear();
@@ -147,8 +151,38 @@ void app_refresh_display(void) {
     snprintf(line, sizeof(line), "Status: %s", stepper_any_moving() ? "MOVING" : "IDLE");
     oled.print_row(line, 6);
 
-    oled.print_row("Console: menu", 7);
+    snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
+    oled.print_row(line, 7);
     oled.update();
+}
+
+void app_refresh_display(void) {
+    pthread_mutex_lock(&g_oled_mutex);
+    app_refresh_display_unlocked();
+    pthread_mutex_unlock(&g_oled_mutex);
+}
+
+static void* display_thread_fn(void* arg) {
+    (void)arg;
+    while (g_display_running) {
+        gpio_hal_delay_ms(200);
+        if (!g_display_running) break;
+        app_refresh_display();
+    }
+    return NULL;
+}
+
+static void app_display_thread_start(void) {
+    g_display_running = true;
+    if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
+        g_display_running = false;
+        printf("Warning: display refresh thread could not start\n");
+    }
+}
+
+static void app_display_thread_stop(void) {
+    g_display_running = false;
+    pthread_join(g_display_thread, NULL);
 }
 
 
@@ -156,14 +190,14 @@ void app_refresh_display(void) {
 static void app_show_startup_screen(void) {
     oled.clear();
     oled.print("CNC Controller", 0, 0);
-    oled.print("Version: 1.0.1", 0, 16);
+    oled.print("Version: " VERSION, 0, 16);
     oled.print("Initializing HW...", 0, 32);
     oled.update();
 }
 
 // Handle auto-homing at startup
 static void app_auto_home_start(void) {
-    if (!g_auto_home_on_start) {
+    if (!cnf.auto_home_on_start) {
         printf("Auto-home disabled by config\n");
         return;
     }
@@ -171,18 +205,18 @@ static void app_auto_home_start(void) {
     printf("Auto-homing axes on startup...\n");
 
     // Show homing status on OLED
+    pthread_mutex_lock(&g_oled_mutex);
     oled.clear();
     oled.print("Auto-homing...", 0, 20);
     oled.update();
+    pthread_mutex_unlock(&g_oled_mutex);
 
     // Homing de los ejes (Z, X, Y segun cnc_limits)
     limits_home_all();
 
-    // Origen de maquina y de trabajo en cero
-    stepper_set_position(0, 0, 0);
-    gcode_parser_set_position(0, 0, 0);
-    g_mpos.x = 0; g_mpos.y = 0; g_mpos.z = 0;
-    g_wpos.x = 0; g_wpos.y = 0; g_wpos.z = 0;
+    // Tras el homing, fijar origen de trabajo en la posicion actual si aplica.
+    if (cnf.zero_after_home) gcode_set_origin_here();
+    gcode_sync_position();
 
     printf("Auto-homing complete\n");
 
@@ -191,7 +225,8 @@ static void app_auto_home_start(void) {
 }
 
 // Parse command line arguments
-static bool app_parse_args(int argc, char* argv[]) {
+static bool app_parse_args(int argc, char* argv[], bool* loaded_cfg) {
+    (void)loaded_cfg;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0) {
             printf("CNC Controller Version: %s\n", VERSION);
@@ -200,12 +235,21 @@ static bool app_parse_args(int argc, char* argv[]) {
             printf("CNC Controller help\n");
             printf("Usage: ./bin/App [options]\n");
             printf("Options:\n");
-            printf("  --version    Show version and exit\n");
-            printf("  --help       Show this help\n");
-            printf("  --no-home    Skip auto-homing on startup\n");
+            printf("  --version        Show version and exit\n");
+            printf("  --help           Show this help\n");
+            printf("  --conf archivo   Load config from file (default cnc.conf)\n");
+            printf("  --no-home        Skip auto-homing on startup\n");
             return false;
         } else if (strcmp(argv[i], "--no-home") == 0) {
-            g_auto_home_on_start = false;
+            cnf.auto_home_on_start = false;
+        } else if (strcmp(argv[i], "--conf") == 0 && i + 1 < argc) {
+            const char* path = argv[++i];
+            if (config_load(path, &cnf)) {
+                printf("Config: %s\n", path);
+                if (loaded_cfg) *loaded_cfg = true;
+            } else {
+                printf("Config: cannot read %s, using defaults\n", path);
+            }
         }
     }
     return true;
@@ -213,9 +257,16 @@ static bool app_parse_args(int argc, char* argv[]) {
 
 // Main entry point
 int main(int argc, char* argv[]) {
+    config_set_defaults(&cnf);
+
     // Parse command line arguments
-    if (!app_parse_args(argc, argv)) {
+    bool loaded_cfg = false;
+    if (!app_parse_args(argc, argv, &loaded_cfg)) {
         return 0;
+    }
+    if (!loaded_cfg) {
+        if (config_load("cnc.conf", &cnf)) printf("Config: cnc.conf\n");
+        else printf("Config: no cnc.conf, using defaults\n");
     }
 
     // Register signal handlers for clean shutdown
@@ -225,13 +276,16 @@ int main(int argc, char* argv[]) {
     // Print version and build info
     printf("=== CNC Controller for Raspberry Pi ===\n");
     printf("Version: %s\n", VERSION);
-    printf("Build: " __DATE__ " " __TIME__ "\n\n");  // OK here, not in string
+    printf("Build: " __DATE__ " " __TIME__ "\n\n");
 
     // Initialize all hardware subsystems
     app_init_hardware();
 
     // Show startup screen
     app_show_startup_screen();
+
+    // Refresco periodico del OLED mientras la app esta activa
+    app_display_thread_start();
 
     // Auto-home all axes on startup (respecting config)
     app_auto_home_start();
@@ -247,7 +301,9 @@ int main(int argc, char* argv[]) {
 
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
-    stepper_cleanup();           // Disable steppers and release bcm2835
+    app_display_thread_stop();   // Detener refresco del OLED
+    gcode_parser_shutdown();     // Spindle and coolant off
+    stepper_cleanup();           // Disable steppers and release outputs
     oled.clear();                // Clear OLED
     oled.update();               // Update display
     gpio_hal_close();            // Close GPIO subsystem

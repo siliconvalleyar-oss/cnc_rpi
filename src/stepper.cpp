@@ -1,6 +1,9 @@
 #include "stepper.h"
-#include <bcm2835.h>
+#include "config.h"
+#include "gpio_hal.h"
+#include "cnc_limits.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 
 // --- Configuracion de pines por eje (0=X, 1=Y, 2=Z) -------------------------
@@ -10,7 +13,7 @@ static const int kEnPin[3]   = { EN_PIN_X,   EN_PIN_Y,   EN_PIN_Z   };
 
 // Tiempos minimos del TB6600: ancho de pulso STEP >= 2.2 us, setup DIR >= 5 us.
 #define STEP_PULSE_US   5
-#define DIR_SETUP_US    5
+#define DIR_SETUP_US    10
 
 // --- Estado interno ---------------------------------------------------------
 static long g_steps[3] = { 0, 0, 0 };          // Posicion de maquina en pasos enteros
@@ -43,47 +46,63 @@ static float axis_max_travel(int axis) {
     }
 }
 
+static bool axis_invert_dir(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_invert_dir;
+        case 1: return cnf.y_invert_dir;
+        default: return cnf.z_invert_dir;
+    }
+}
+
+static int axis_en_level(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_en_level;
+        case 1: return cnf.y_en_level;
+        default: return cnf.z_en_level;
+    }
+}
+
+// Nivel fisico de DIR para un sentido positivo/negativo (aplica invert_dir).
+static bool dir_level_for(int axis, bool positive) {
+    bool lv = positive;
+    if (axis_invert_dir(axis)) lv = !lv;
+    return lv;
+}
+
 // Pulso de STEP para un eje (nivel alto durante STEP_PULSE_US, luego bajo).
 static void pulse_step_pin(int pin) {
-    bcm2835_gpio_write((uint8_t)pin, HIGH);
-    bcm2835_delayMicroseconds(STEP_PULSE_US);
-    bcm2835_gpio_write((uint8_t)pin, LOW);
+    gpio_hal_write(pin, true);
+    gpio_hal_delay_us(STEP_PULSE_US);
+    gpio_hal_write(pin, false);
 }
 
 // Configuracion inicial de pines GPIO para los 3 drivers.
 static void stepper_gpio_setup(void) {
-    if (!bcm2835_init()) {
-        printf("Error: BCM2835 init failed (ejecute con sudo o use gpio_hal)\n");
-        return;
-    }
-
     for (int a = 0; a < 3; a++) {
-        bcm2835_gpio_fsel((uint8_t)kStepPin[a], BCM2835_GPIO_FSEL_OUTP);
-        bcm2835_gpio_fsel((uint8_t)kDirPin[a],  BCM2835_GPIO_FSEL_OUTP);
-        bcm2835_gpio_fsel((uint8_t)kEnPin[a],   BCM2835_GPIO_FSEL_OUTP);
-        bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
-        bcm2835_gpio_write((uint8_t)kDirPin[a], HIGH);
-        bcm2835_gpio_write((uint8_t)kEnPin[a], HIGH); // deshabilitado (activo-bajo)
+        gpio_hal_set_output(kStepPin[a]);
+        gpio_hal_write(kStepPin[a], false);
+        gpio_hal_set_output(kDirPin[a]);
+        gpio_hal_write(kDirPin[a], false);
+        gpio_hal_set_output(kEnPin[a]);
+        // Deshabilitado = nivel opuesto al nivel que habilita.
+        gpio_hal_write(kEnPin[a], axis_en_level(a) ? false : true);
     }
 }
 
 void stepper_init(void) {
     stepper_gpio_setup();
+    g_enabled[0] = g_enabled[1] = g_enabled[2] = false;
     stepper_set_enable(false);
     g_steps[0] = g_steps[1] = g_steps[2] = 0;
     g_position.x = g_position.y = g_position.z = 0.0f;
-    printf("Stepper motors initialized (pulse %d us)\n", STEP_PULSE_US);
+    printf("Stepper motors initialized (pulse %d us, gpio %s)\n",
+           STEP_PULSE_US, gpio_hal_chip_name());
 }
 
 void stepper_set_axis(int axis, bool step_level, bool dir_level) {
     if (axis < 0 || axis > 2) return;
-    bcm2835_gpio_write((uint8_t)kStepPin[axis], step_level ? HIGH : LOW);
-    bcm2835_gpio_write((uint8_t)kDirPin[axis], dir_level ? HIGH : LOW);
-    switch (axis) {
-        case 0: g_stepper.x_direction = dir_level; break;
-        case 1: g_stepper.y_direction = dir_level; break;
-        default: g_stepper.z_direction = dir_level; break;
-    }
+    gpio_hal_write(kStepPin[axis], step_level);
+    gpio_hal_write(kDirPin[axis], dir_level);
 }
 
 void stepper_step_x(void) {
@@ -109,7 +128,7 @@ void stepper_step_z(void) {
 
 // Movimiento lineal coordinado con Bresenham y temporizacion por tiempo.
 // dx/dy/dz son deltas en mm; feed_mm_min es el avance sobre la longitud del vector.
-void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
+bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     float delta[3] = { dx, dy, dz };
     long dsteps[3] = { 0, 0, 0 };
     int dir[3] = { 0, 0, 0 };
@@ -117,7 +136,7 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
 
     if (g_busy) {
         printf("Stepper ocupado, movimiento ignorado\n");
-        return;
+        return false;
     }
 
     if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
@@ -128,7 +147,7 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     for (int a = 0; a < 3; a++) {
         if (delta[a] == 0.0f) continue;
 
-        float target_mm = g_position.x; // placeholder, se sobreescribe abajo
+        float target_mm = 0.0f;
         switch (a) {
             case 0: target_mm = g_position.x + delta[a]; break;
             case 1: target_mm = g_position.y + delta[a]; break;
@@ -152,7 +171,7 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         long abs_steps = labs(dsteps[a]);
         if (abs_steps > max_steps) max_steps = abs_steps;
     }
-    if (max_steps == 0) return;
+    if (max_steps == 0) return true;
 
     // Habilitar motores y fijar direcciones antes de emitir pulsos.
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
@@ -160,7 +179,8 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     }
     for (int a = 0; a < 3; a++) {
         if (dir[a] != 0) {
-            bcm2835_gpio_write((uint8_t)kDirPin[a], dir[a] > 0 ? HIGH : LOW);
+            bool lv = dir_level_for(a, dir[a] > 0);
+            gpio_hal_write(kDirPin[a], lv);
             switch (a) {
                 case 0: g_stepper.x_direction = (dir[a] > 0); break;
                 case 1: g_stepper.y_direction = (dir[a] > 0); break;
@@ -168,7 +188,7 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
             }
         }
     }
-    bcm2835_delayMicroseconds(DIR_SETUP_US);
+    gpio_hal_delay_us(DIR_SETUP_US);
 
     // Longitud real recorrida (mm) a partir de los pasos enteros.
     float moved[3];
@@ -189,23 +209,40 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
 
     long acc[3] = { 0, 0, 0 };
     long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
+    bool limit_hit = false;
+    int limit_axis = -1;
+    int limit_side = 0;   // +1 = max, -1 = min
 
     for (long tick = 0; tick < max_steps; tick++) {
+        // Finales de carrera cada 8 pasos, solo en el sentido de avance del eje.
+        if ((tick & 7) == 0) {
+            for (int a = 0; a < 3; a++) {
+                if (dir[a] == 0) continue;
+                if (dir[a] > 0 ? limits_max_triggered(a) : limits_min_triggered(a)) {
+                    limit_hit = true;
+                    limit_axis = a;
+                    limit_side = dir[a];
+                    break;
+                }
+            }
+            if (limit_hit) break;
+        }
+
         int active[3] = { 0, 0, 0 };
         for (int a = 0; a < 3; a++) {
             acc[a] += abs_d[a];
             if (acc[a] >= max_steps) {
                 acc[a] -= max_steps;
                 active[a] = 1;
-                bcm2835_gpio_write((uint8_t)kStepPin[a], HIGH);
+                gpio_hal_write(kStepPin[a], true);
             }
         }
 
-        bcm2835_delayMicroseconds(STEP_PULSE_US);
+        gpio_hal_delay_us(STEP_PULSE_US);
 
         for (int a = 0; a < 3; a++) {
             if (active[a]) {
-                bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
+                gpio_hal_write(kStepPin[a], false);
                 g_steps[a] += dir[a]; // +-1 paso
                 switch (a) {
                     case 0: g_stepper.x_step_count++; break;
@@ -215,9 +252,14 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
             }
         }
 
+        // Posicion en vivo (el hilo de pantalla la lee durante el movimiento).
+        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+
         int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
         if (rest_us > 0) {
-            bcm2835_delayMicroseconds((unsigned int)rest_us);
+            gpio_hal_delay_us((uint32_t)rest_us);
         }
     }
 
@@ -228,9 +270,134 @@ void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
 
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
+
+    if (limit_hit) {
+        static const char* names[3] = { "X", "Y", "Z" };
+        printf("*** FIN DE CARRERA %c%s: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
+               names[limit_axis][0], limit_side > 0 ? "+" : "-",
+               g_position.x, g_position.y, g_position.z);
+        return false;
+    }
+    return true;
 }
 
-// Movimiento relativo de un solo eje sin recorte de limites (usado por homing).
+bool stepper_probe_triggered(void) {
+    if (cnf.probe_pin < 0) return false;
+    int lv = gpio_hal_read_raw(cnf.probe_pin);
+    if (lv < 0) return false;
+    return cnf.probe_active_low ? (lv == 0) : (lv == 1);
+}
+
+// Movimiento de sonda (G38.2/G38.3): como stepper_move_linear_mm pero se
+// detiene en cuanto la sonda se activa.
+// Devuelve 1 = sonda tocada, 0 = termino sin tocar, -1 = limite/error.
+int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
+    float delta[3] = { dx, dy, dz };
+    long dsteps[3] = { 0, 0, 0 };
+    int dir[3] = { 0, 0, 0 };
+
+    if (g_busy) {
+        printf("Stepper ocupado, movimiento ignorado\n");
+        return -1;
+    }
+    if (cnf.probe_pin < 0) {
+        printf("Sonda no configurada (probe_pin = -1)\n");
+        return -1;
+    }
+    if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
+    float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
+    if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
+
+    for (int a = 0; a < 3; a++) {
+        if (delta[a] == 0.0f) continue;
+        float target_mm = 0.0f;
+        switch (a) {
+            case 0: target_mm = g_position.x + delta[a]; break;
+            case 1: target_mm = g_position.y + delta[a]; break;
+            default: target_mm = g_position.z + delta[a]; break;
+        }
+        float max_mm = axis_max_travel(a);
+        if (target_mm < 0.0f) target_mm = 0.0f;
+        if (target_mm > max_mm) target_mm = max_mm;
+        long target_steps = lroundf(target_mm * axis_steps_per_mm(a));
+        dsteps[a] = target_steps - g_steps[a];
+        dir[a] = (dsteps[a] > 0) ? 1 : ((dsteps[a] < 0) ? -1 : 0);
+    }
+
+    long max_steps = 0;
+    for (int a = 0; a < 3; a++) {
+        long abs_steps = labs(dsteps[a]);
+        if (abs_steps > max_steps) max_steps = abs_steps;
+    }
+    if (max_steps == 0) return 0;
+
+    if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) stepper_set_enable(true);
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] != 0) gpio_hal_write(kDirPin[a], dir_level_for(a, dir[a] > 0));
+    }
+    gpio_hal_delay_us(DIR_SETUP_US);
+
+    float moved[3];
+    for (int a = 0; a < 3; a++) moved[a] = (float)dsteps[a] / axis_steps_per_mm(a);
+    float length_mm = sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+    double interval_us = ((double)length_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)max_steps);
+    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+
+    g_busy = true;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
+    long acc[3] = { 0, 0, 0 };
+    long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
+    int result = 0;
+
+    for (long tick = 0; tick < max_steps; tick++) {
+        if (stepper_probe_triggered()) { result = 1; break; }
+        if ((tick & 7) == 0) {
+            bool hit = false;
+            for (int a = 0; a < 3; a++) {
+                if (dir[a] == 0) continue;
+                if (dir[a] > 0 ? limits_max_triggered(a) : limits_min_triggered(a)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) { result = -1; break; }
+        }
+        int active[3] = { 0, 0, 0 };
+        for (int a = 0; a < 3; a++) {
+            acc[a] += abs_d[a];
+            if (acc[a] >= max_steps) {
+                acc[a] -= max_steps;
+                active[a] = 1;
+                gpio_hal_write(kStepPin[a], true);
+            }
+        }
+        gpio_hal_delay_us(STEP_PULSE_US);
+        for (int a = 0; a < 3; a++) {
+            if (active[a]) {
+                gpio_hal_write(kStepPin[a], false);
+                g_steps[a] += dir[a];
+            }
+        }
+        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
+        if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
+    }
+
+    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    g_busy = false;
+    g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
+    printf("Sonda: %s en X=%.3f Y=%.3f Z=%.3f\n",
+           result == 1 ? "CONTACTO" : (result == 0 ? "sin contacto" : "DETENIDA por limite"),
+           g_position.x, g_position.y, g_position.z);
+    return result;
+}
+
+// Movimiento relativo de un solo eje sin recorte de limites ni parada por limite
+// (usado por homing).
 void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min) {
     if (axis < 0 || axis > 2 || delta_mm == 0.0f || g_busy) return;
 
@@ -245,8 +412,8 @@ void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min) {
         stepper_set_enable(true);
     }
     bool positive = (dsteps > 0);
-    bcm2835_gpio_write((uint8_t)kDirPin[axis], positive ? HIGH : LOW);
-    bcm2835_delayMicroseconds(DIR_SETUP_US);
+    gpio_hal_write(kDirPin[axis], dir_level_for(axis, positive));
+    gpio_hal_delay_us(DIR_SETUP_US);
 
     long abs_steps = labs(dsteps);
     float moved_mm = fabsf((float)dsteps / axis_steps_per_mm(axis));
@@ -258,12 +425,15 @@ void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min) {
     int dir_step = positive ? 1 : -1;
 
     for (long i = 0; i < abs_steps; i++) {
-        bcm2835_gpio_write((uint8_t)kStepPin[axis], HIGH);
-        bcm2835_delayMicroseconds(STEP_PULSE_US);
-        bcm2835_gpio_write((uint8_t)kStepPin[axis], LOW);
+        gpio_hal_write(kStepPin[axis], true);
+        gpio_hal_delay_us(STEP_PULSE_US);
+        gpio_hal_write(kStepPin[axis], false);
         g_steps[axis] += dir_step;
+        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
         int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
-        if (rest_us > 0) bcm2835_delayMicroseconds((unsigned int)rest_us);
+        if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
     }
 
     g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
@@ -308,10 +478,10 @@ void stepper_wake(void) {
 }
 
 void stepper_set_enable(bool enabled) {
-    // TB6600: enable activo-bajo (LOW = habilitado, HIGH = deshabilitado).
-    bool level = !enabled;
+    // Nivel configurable por eje (por defecto TB6600 activo-bajo: LOW = habilitado).
     for (int a = 0; a < 3; a++) {
-        bcm2835_gpio_write((uint8_t)kEnPin[a], level ? HIGH : LOW);
+        bool level = enabled ? (axis_en_level(a) != 0) : (axis_en_level(a) == 0);
+        gpio_hal_write(kEnPin[a], level);
         g_enabled[a] = enabled;
     }
     g_stepper.x_enabled = enabled;
@@ -351,9 +521,8 @@ bool stepper_any_moving(void) {
 void stepper_cleanup(void) {
     stepper_set_enable(false);
     for (int a = 0; a < 3; a++) {
-        bcm2835_gpio_write((uint8_t)kStepPin[a], LOW);
-        bcm2835_gpio_write((uint8_t)kDirPin[a], LOW);
-        bcm2835_gpio_write((uint8_t)kEnPin[a], HIGH);
+        gpio_hal_write(kStepPin[a], false);
+        gpio_hal_write(kDirPin[a], false);
+        gpio_hal_write(kEnPin[a], axis_en_level(a) ? false : true);
     }
-    bcm2835_close();
 }

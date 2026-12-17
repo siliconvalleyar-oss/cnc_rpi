@@ -1,6 +1,8 @@
 #ifndef _CONFIG_H_
 #define _CONFIG_H_
 
+#include <stdbool.h>
+
 // === PIN ASSIGNMENTS ===
 // Stepper motor drivers
 #define STEP_PIN_X    20  // GPIO20 - Step TB6600 X axis
@@ -25,6 +27,11 @@
 #define LIMIT_Z_MIN   13  // GPIO13 - Z min limit
 #define LIMIT_Z_MAX   16  // GPIO16 - Z max limit
 
+// Spindle and coolant outputs default pins (level configurable in cnc.conf)
+// GPIO17 y GPIO19 estan libres en el header de 40 pines.
+#define SPINDLE_PIN   19  // GPIO19 - Rele/SSR del husillo (M3/M4/M5)
+#define COOLANT_PIN   17  // GPIO17 - Rele/SSR del refrigerante (M7/M8/M9)
+
 // === TRAVEL LIMITS (mm) ===
 #define X_MAX_TRAVEL  200.0  // X axis maximum travel in mm
 #define Y_MAX_TRAVEL  200.0  // Y axis maximum travel in mm (configurable)
@@ -33,7 +40,7 @@
 // === STEPS PER MM CALCULATIONS ===
 // Motor: 200 steps/rev (1.8°)
 // Microstepping: 1/16 = 3200 steps/rev
-// 
+//
 // X and Y: GT2 belt with 20-tooth pulley
 //   - Pulley circumference: 20 teeth × 2mm pitch = 40mm per rev
 //   - Steps per mm: 3200 steps / 40mm = 80 steps/mm
@@ -83,7 +90,8 @@ typedef enum {
     CNC_PAUSED
 } CncStatus;
 
-// === CONFIGURABLE STRUCTURES ===
+// === RUNTIME CONFIGURATION (valores por defecto en config.cpp; se pueden
+//     sobrescribir sin recompilar con cnc.conf, clave = valor) ===
 typedef struct {
     float x_steps_per_mm;
     float y_steps_per_mm;
@@ -91,13 +99,50 @@ typedef struct {
     float x_max_travel;
     float y_max_travel;
     float z_max_travel;
-    float default_feed;   // mm/min
+    float default_feed;       // mm/min
+    float arc_tolerance;      // mm (tolerancia de interpolacion de arcos)
+
+    // Seguridad / movimiento
+    bool soft_limits;         // rechazar movimientos fuera de recorrido
+    bool require_homing;      // exigir HOME antes de ejecutar archivos
+    bool auto_home_on_start;  // homing automatico al arrancar
+    bool zero_after_home;     // fijar origen de trabajo tras el homing
+    bool limit_active_low;    // true: switch a GND con pull-up (activo en bajo)
+
+    // Polaridad / sentido por eje (0=X, 1=Y, 2=Z)
+    bool x_invert_dir;
+    bool y_invert_dir;
+    bool z_invert_dir;
+    int  x_en_level;          // nivel GPIO que HABILITA el driver (0/1)
+    int  y_en_level;
+    int  z_en_level;
+    int  x_home_dir;          // -1 = hacia MIN, +1 = hacia MAX
+    int  y_home_dir;
+    int  z_home_dir;
+    float x_pulloff;          // mm de separacion del switch tras homing
+    float y_pulloff;
+    float z_pulloff;
+
+    // Sonda (G38.2/G38.3). probe_pin = -1: sonda deshabilitada
+    int  probe_pin;
+    bool probe_active_low;    // true: sonda a GND con pull-up (activo en bajo)
+
+    // Husillo / refrigerante (-1 = sin salida)
+    int  spindle_pin;
+    int  coolant_pin;
+    int  spindle_level;       // nivel GPIO que ENCIENDE (0/1)
+    int  coolant_level;
+
+    // Archivos
+    char gcode_dir[128];
 } CncConfig;
 
 // Runtime configuration (defined in main.cpp, editable from the console menu)
 extern CncConfig cnf;
 
+// Funciones de configuracion (config.cpp)
+void config_set_defaults(CncConfig* c);
+bool config_load(const char* path, CncConfig* c);
+bool config_save(const char* path, const CncConfig* c);
+
 #endif // _CONFIG_H_
-
-
-// End of guard header

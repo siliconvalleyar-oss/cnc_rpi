@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 // Static state
-static LimitConfig g_limits[3] = {0};  // X=0, Y=1, Z=2
+static LimitConfig g_limits[3];         // X=0, Y=1, Z=2 (cero-inicializado)
 static HomingState g_homing_state[3] = {HOMING_IDLE, HOMING_IDLE, HOMING_IDLE};
 static bool g_homed[3] = { false, false, false };
 static bool g_all_homed = false;
@@ -25,24 +25,36 @@ static HomingParams g_homing_defaults[3] = {
 
 // Configure limit switches for an axis
 void limits_init(void) {
+    const bool active_low = cnf.limit_active_low;
+
     // Initialize X axis limits (from config.h defaults)
     g_limits[0].gpio_min = LIMIT_X_MIN;   // GPIO4
     g_limits[0].gpio_max = LIMIT_X_MAX;   // GPIO18
-    g_limits[0].min_active_low = true;    // X limits are active-low (0 = triggered)
-    g_limits[0].max_active_low = true;
+    g_limits[0].min_active_low = active_low;
+    g_limits[0].max_active_low = active_low;
 
     // Initialize Y axis limits (from config.h defaults)
     g_limits[1].gpio_min = LIMIT_Y_MIN;   // GPIO25 (default)
     g_limits[1].gpio_max = LIMIT_Y_MAX;   // GPIO27 (default)
-    g_limits[1].min_active_low = true;
-    g_limits[1].max_active_low = true;
+    g_limits[1].min_active_low = active_low;
+    g_limits[1].max_active_low = active_low;
 
     // Initialize Z axis limits (from config.h defaults)
-    // Note: GPIO28-32 don't exist on 40-pin header, using re-assigned pins
     g_limits[2].gpio_min = LIMIT_Z_MIN;  // Z min: GPIO13
     g_limits[2].gpio_max = LIMIT_Z_MAX;  // Z max: GPIO16
-    g_limits[2].min_active_low = true;
-    g_limits[2].max_active_low = true;
+    g_limits[2].min_active_low = active_low;
+    g_limits[2].max_active_low = active_low;
+
+    // Direccion y distancia de separacion (pull-off) configurables
+    g_homing_defaults[0].use_min_limit = (cnf.x_home_dir < 0);
+    g_homing_defaults[1].use_min_limit = (cnf.y_home_dir < 0);
+    g_homing_defaults[2].use_min_limit = (cnf.z_home_dir < 0);
+    g_homing_defaults[0].pull_off_distance = cnf.x_pulloff;
+    g_homing_defaults[1].pull_off_distance = cnf.y_pulloff;
+    g_homing_defaults[2].pull_off_distance = cnf.z_pulloff;
+    g_homing_defaults[0].limit_active_low = active_low;
+    g_homing_defaults[1].limit_active_low = active_low;
+    g_homing_defaults[2].limit_active_low = active_low;
 
     // Los finales de carrera son entradas: no se configuran como salida.
     // Exportar y dejar como entrada con pull-up.
@@ -118,7 +130,8 @@ bool limits_any_triggered(void) {
 // Get limit config
 LimitConfig limits_get_config(int axis) {
     if (axis < 0 || axis > 2) {
-        LimitConfig cfg = {0};
+        LimitConfig cfg;
+        memset(&cfg, 0, sizeof(cfg));
         return cfg;
     }
     return g_limits[axis];
@@ -214,14 +227,17 @@ bool limits_homming_axis(int axis) {
     // 4) Separar del interruptor y fijar cero de maquina en el eje.
     stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
 
+    // Coordenada de maquina: 0 en MIN (coordenadas crecen hacia MAX) o
+    // recorrido completo en MAX (coordenadas crecen hacia MIN).
     CncPosition p = stepper_get_position();
+    const float coord = toward_min ? 0.0f : max_mm;
     switch (axis) {
-        case 0: p.x = 0.0f; break;
-        case 1: p.y = 0.0f; break;
-        default: p.z = 0.0f; break;
+        case 0: p.x = coord; break;
+        case 1: p.y = coord; break;
+        default: p.z = coord; break;
     }
     stepper_set_position(p.x, p.y, p.z);
-    gcode_parser_set_position(p.x, p.y, p.z);
+    gcode_sync_position();
 
     g_homing_state[axis] = HOMING_DONE;
     g_homed[axis] = true;
@@ -262,9 +278,7 @@ void limits_home_all(void) {
         printf("Y axis homing failed\n");
     }
 
-    // Set origin at current position after homing
-    gcode_parser_set_position(0, 0, 0);
-
+    gcode_sync_position();
     printf("All axes homed\n");
 }
 
@@ -289,7 +303,8 @@ bool limits_are_all_homed(void) {
 // Get homing parameters for an axis
 HomingParams limits_get_homing_params(int axis) {
     if (axis < 0 || axis > 2) {
-        HomingParams params = {0};
+        HomingParams params;
+        memset(&params, 0, sizeof(params));
         return params;
     }
     return g_homing_defaults[axis];

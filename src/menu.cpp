@@ -7,9 +7,6 @@
 #include <dirent.h>
 #include <unistd.h>
 
-// Archivo G-code abierto por el parser (definido en gcode.cpp)
-extern FILE* g_current_file;
-
 // Estado del menu
 static bool g_menu_running = false;
 
@@ -112,9 +109,9 @@ static void free_file_list(void) {
 static void scan_gcode_files(void) {
     free_file_list();
 
-    DIR* dir = opendir(GCODE_DIR);
+    DIR* dir = opendir(cnf.gcode_dir);
     if (!dir) {
-        printf("No se puede abrir el directorio %s\n", GCODE_DIR);
+        printf("No se puede abrir el directorio %s\n", cnf.gcode_dir);
         return;
     }
     struct dirent* ent;
@@ -138,8 +135,13 @@ static void sync_parser_to_stepper(void) {
 
 static void show_status(void) {
     CncPosition p = stepper_get_position();
+    float mp[3] = { p.x, p.y, p.z };
+    float wp[3];
+    gcode_mpos_to_wpos(mp, wp);
     printf("\n--- ESTADO CNC ---\n");
-    printf("Posicion: X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
+    printf("Posicion maquina (MPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
+    printf("Posicion trabajo (WPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", wp[0], wp[1], wp[2]);
+    printf("Homing: %s\n", limits_are_all_homed() ? "completo" : "pendiente");
     printf("Feed por defecto: %.1f mm/min | Override: %d%%\n",
            cnf.default_feed, stepper_get_feed_override());
     printf("Pasos/mm: X=%.1f Y=%.1f Z=%.1f\n",
@@ -158,9 +160,9 @@ static void show_status(void) {
 static void action_home_all(void) {
     printf("Haciendo homing de todos los ejes...\n");
     limits_home_all();
-    stepper_set_position(0, 0, 0);
+    if (cnf.zero_after_home) gcode_set_origin_here();
     sync_parser_to_stepper();
-    printf("Homing terminado. Origen en X0 Y0 Z0.\n");
+    printf("Homing terminado. Origen de trabajo fijado en la posicion actual.\n");
     app_refresh_display();
 }
 
@@ -172,13 +174,6 @@ static void action_home_axis(void) {
     }
     printf("Homing eje %s...\n", g_axis_names[a]);
     bool ok = limits_homming_axis(a);
-    CncPosition p = stepper_get_position();
-    switch (a) {
-        case 0: p.x = 0; break;
-        case 1: p.y = 0; break;
-        default: p.z = 0; break;
-    }
-    stepper_set_position(p.x, p.y, p.z);
     sync_parser_to_stepper();
     printf("Homing eje %s: %s\n", g_axis_names[a], ok ? "OK" : "TIMEOUT");
     app_refresh_display();
@@ -208,7 +203,9 @@ static void action_jog(void) {
         case 1: dy = dist; break;
         default: dz = dist; break;
     }
-    stepper_move_linear_mm(dx, dy, dz, cnf.default_feed);
+    if (!stepper_move_linear_mm(dx, dy, dz, cnf.default_feed)) {
+        printf("Movimiento detenido por final de carrera.\n");
+    }
     sync_parser_to_stepper();
 
     p = stepper_get_position();
@@ -217,29 +214,42 @@ static void action_jog(void) {
 }
 
 static void action_set_origin(void) {
-    printf("Fijando origen de trabajo en la posicion actual (0,0,0)...\n");
-    stepper_set_position(0, 0, 0);
+    printf("Fijando origen de trabajo (WPos=0) en la posicion actual...\n");
+    gcode_set_origin_here();   // Ajusta solo el offset de trabajo, no mueve ni pisa MPos
     sync_parser_to_stepper();
-    printf("Origen fijado.\n");
+    printf("Origen de trabajo fijado (la posicion de maquina no cambia).\n");
     app_refresh_display();
 }
 
 static void action_goto_origin(void) {
     CncPosition p = stepper_get_position();
-    printf("Yendo a X0 Y0 Z0 desde X=%.2f Y=%.2f Z=%.2f...\n", p.x, p.y, p.z);
-    stepper_move_linear_mm(-p.x, -p.y, -p.z, cnf.default_feed);
+    float o[3];
+    gcode_get_wco(o);   // posicion de maquina donde esta el cero de trabajo
+    for (int a = 0; a < N_AXES_CONFIG; a++) {
+        float max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+        if (o[a] < -1e-4f || o[a] > max_mm + 1e-4f) {
+            printf("Origen de trabajo fuera de recorrido en %s (%.2f mm).\n", g_axis_names[a], o[a]);
+            return;
+        }
+    }
+    printf("Yendo al origen de trabajo X=%.2f Y=%.2f Z=%.2f (MPos)...\n", o[0], o[1], o[2]);
+    // Primero subir Z, luego XY, luego bajar Z
+    float zup = p.z > o[2] ? p.z : o[2];
+    bool ok = stepper_move_linear_mm(0.0f, 0.0f, zup - p.z, cnf.default_feed);
+    if (ok) ok = stepper_move_linear_mm(o[0] - p.x, o[1] - p.y, 0.0f, cnf.default_feed);
+    if (ok) ok = stepper_move_linear_mm(0.0f, 0.0f, o[2] - zup, cnf.default_feed);
     sync_parser_to_stepper();
-    printf("En origen.\n");
+    printf(ok ? "En origen de trabajo.\n" : "Movimiento detenido por final de carrera.\n");
     app_refresh_display();
 }
 
 static void action_run_file(void) {
     scan_gcode_files();
     if (g_file_count == 0) {
-        printf("Sin archivos G-code en %s\n", GCODE_DIR);
+        printf("Sin archivos G-code en %s\n", cnf.gcode_dir);
         return;
     }
-    printf("\nArchivos en %s:\n", GCODE_DIR);
+    printf("\nArchivos en %s:\n", cnf.gcode_dir);
     for (int i = 0; i < g_file_count; i++) {
         printf("  %2d) %s\n", i + 1, g_files[i]);
     }
@@ -250,7 +260,7 @@ static void action_run_file(void) {
     }
 
     char path[512];
-    snprintf(path, sizeof(path), "%s%s", GCODE_DIR, g_files[idx - 1]);
+    snprintf(path, sizeof(path), "%s%s", cnf.gcode_dir, g_files[idx - 1]);
     printf("Ejecutando %s ...\n", path);
     app_refresh_display();
 
@@ -263,12 +273,11 @@ static void action_run_file(void) {
 static void action_limits(void) {
     printf("\n--- FINALES DE CARRERA ---\n");
     for (int a = 0; a < N_AXES_CONFIG; a++) {
-        printf("  %s: min=%s (GPIO%s) max=%s (GPIO%s)\n",
+        LimitConfig lc = limits_get_config(a);
+        printf("  %s: min=%s (GPIO%d) max=%s (GPIO%d)\n",
                g_axis_names[a],
-               limits_min_triggered(a) ? "TRIG" : "ok",
-               a == 0 ? "4" : (a == 1 ? "25" : "13"),
-               limits_max_triggered(a) ? "TRIG" : "ok",
-               a == 0 ? "18" : (a == 1 ? "27" : "16"));
+               limits_min_triggered(a) ? "TRIG" : "ok", lc.gpio_min,
+               limits_max_triggered(a) ? "TRIG" : "ok", lc.gpio_max);
     }
 }
 
@@ -308,6 +317,7 @@ static void action_config(void) {
         printf(" 2) Recorrido maximo por eje (mm)\n");
         printf(" 3) Feed por defecto (%.1f mm/min)\n", cnf.default_feed);
         printf(" 4) Feed override (actual %d%%)\n", stepper_get_feed_override());
+        printf(" 5) Guardar configuracion en cnc.conf\n");
         printf(" 0) Volver\n");
 
         char buf[32];
@@ -342,6 +352,13 @@ static void action_config(void) {
                 app_refresh_display();
                 break;
             }
+            case 5: {
+                if (config_save("cnc.conf", &cnf))
+                    printf("Configuracion guardada en cnc.conf\n");
+                else
+                    printf("No se pudo guardar cnc.conf\n");
+                break;
+            }
             case 0:
                 back = true;
                 break;
@@ -368,7 +385,7 @@ static void print_main_menu(void) {
     printf(" 5) Fijar origen de trabajo (Set Origin)\n");
     printf(" 6) Ir al origen (X0 Y0 Z0)\n");
     printf(" 7) Listar / ejecutar archivo G-code\n");
-    printf(" 8) Configuracion (pasos/mm, recorridos, feed)\n");
+    printf(" 8) Configuracion (pasos/mm, recorridos, feed, guardar cnc.conf)\n");
     printf(" 9) Finales de carrera\n");
     printf(" 0) Salir (apagar motores)\n");
     printf("---------------------------------------------\n");
@@ -376,7 +393,7 @@ static void print_main_menu(void) {
 
 void menu_init(void) {
     g_menu_running = false;
-    printf("Menu de consola inicializado. Directorio G-code: %s\n", GCODE_DIR);
+    printf("Menu de consola inicializado. Directorio G-code: %s\n", cnf.gcode_dir);
 }
 
 void menu_run(void) {
@@ -406,10 +423,7 @@ void menu_run(void) {
             case 9: action_limits(); break;
             case 0: {
                 printf("Saliendo. Apagando motores...\n");
-                if (g_current_file) {
-                    fclose(g_current_file);
-                    g_current_file = NULL;
-                }
+                gcode_parser_shutdown();
                 stepper_set_enable(false);
                 oled.clear();
                 oled.update();

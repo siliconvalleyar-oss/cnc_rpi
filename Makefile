@@ -70,7 +70,7 @@ CXXFLAGS += -std=c++17 -Wall -Wextra -O2
 
 # Librerías necesarias: matemáticas (usada por los gráficos del OLED).
 # Nota: el acceso I2C se realiza por /dev/i2c-N (ioctl), sin depender de bcm2835.
-LIBS := -lbcm2835 -lm
+LIBS := -lm -pthread
 
 # --- Detección de arquitectura local para compilación cruzada automática ------
 # uname -m → aarch64 / armv7l / x86_64 / i686 / ...

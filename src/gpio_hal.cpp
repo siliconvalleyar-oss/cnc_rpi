@@ -1,221 +1,219 @@
 #include "gpio_hal.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#include <linux/gpio.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
 #include <time.h>
+#include <sched.h>
 
-// GPIO HAL using /sys/class/gpio (sysfs interface)
-// Works on Raspberry Pi 4 and Pi 5 without external dependencies
-// Single global init from main, no duplicate bcm2835_init()
+// GPIO HAL sobre la API de caracteres de Linux (/dev/gpiochipN, uAPI v2).
+// Sustituye a bcm2835 y a /sys/class/gpio: funciona en Pi 3/4/5 y no exige root
+// si el usuario pertenece al grupo "gpio".
 
-// Global GPIO file descriptor (opaque)
-int gpio_hal_fd = -1;
+#define GPIO_MAX_PIN 27
 
-// GPIO base register offset (for reference, not used in sysfs mode)
-// Default for Raspberry Pi 4/5: GPIO0 starts at physical address 0x3F200000
-static int gpio_hal_gpio_base = 0x3F200000;
+int gpio_hal_fd = -1;               // fd del gpiochip (referencia externa)
+static int g_line[GPIO_MAX_PIN + 1];
+static bool g_lines_init = false;
+static char g_chip_name[192] = "";
 
-// Evita repetir el mismo error de GPIO en cada lectura (p.ej. durante homing).
-static bool g_warned_read[64] = {false};
-static bool g_warned_write[64] = {false};
-
-// Exporta el pin si aun no existe /sys/class/gpio/gpioN y espera a que aparezca.
-static bool gpio_export_if_needed(int gpio) {
-    if (gpio < 0 || gpio > 57) return false;
-    char dir[64];
-    snprintf(dir, sizeof(dir), "/sys/class/gpio/gpio%d", gpio);
-    if (access(dir, F_OK) == 0) return true;
-
-    int fd = open("/sys/class/gpio/export", O_WRONLY);
-    if (fd < 0) return false;
-    char num[8];
-    int len = snprintf(num, sizeof(num), "%d", gpio);
-    ssize_t w = write(fd, num, (size_t)len);
-    close(fd);
-    (void)w;
-
-    // El kernel crea el directorio de forma asincrona.
-    for (int i = 0; i < 100; i++) {
-        if (access(dir, F_OK) == 0) return true;
-        usleep(2000);
-    }
-    return false;
+static void lines_reset(void) {
+    for (int i = 0; i <= GPIO_MAX_PIN; i++) g_line[i] = -1;
+    g_lines_init = true;
 }
 
-// Initialize GPIO subsystem using sysfs
-// Must be called once at startup before any GPIO operations
-bool gpio_hal_init(void) {
-    if (gpio_hal_fd >= 0) {
-        // Already initialized
-        return true;
+static int try_open_chip(const char* path, char* label, size_t n) {
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct gpiochip_info info;
+    memset(&info, 0, sizeof info);
+    if (ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &info) < 0) {
+        close(fd);
+        return -1;
     }
+    snprintf(label, n, "%s", info.label);
+    return fd;
+}
 
-    printf("GPIO HAL initialized (sysfs /sys/class/gpio)\n");
-    gpio_hal_fd = 1;  // Mark as initialized (open file fds managed per-pin)
+bool gpio_hal_init_chip(const char* chip) {
+    if (!g_lines_init) lines_reset();
+    if (gpio_hal_fd >= 0) return true;
+    char label[64] = "";
+    if (chip && strcmp(chip, "auto") != 0 && chip[0]) {
+        gpio_hal_fd = try_open_chip(chip, label, sizeof label);
+        if (gpio_hal_fd < 0) {
+            printf("GPIO: no se pudo abrir %s: %s\n", chip, strerror(errno));
+            return false;
+        }
+        snprintf(g_chip_name, sizeof g_chip_name, "%s (%s)", chip, label);
+    } else {
+        // Auto: el chip del header es pinctrl-rp1 (Pi 5) o pinctrl-bcm* (Pi 1-4).
+        for (int i = 0; i < 10 && gpio_hal_fd < 0; i++) {
+            char path[32];
+            snprintf(path, sizeof path, "/dev/gpiochip%d", i);
+            int fd = try_open_chip(path, label, sizeof label);
+            if (fd < 0) continue;
+            if (strstr(label, "rp1") || strstr(label, "bcm")) {
+                gpio_hal_fd = fd;
+                snprintf(g_chip_name, sizeof g_chip_name, "%s (%s)", path, label);
+            } else {
+                close(fd);
+            }
+        }
+        if (gpio_hal_fd < 0) {
+            printf("GPIO: no se encontro un gpiochip de la Raspberry Pi.\n"
+                   "      Verifique permisos (grupo gpio) con: ls -l /dev/gpiochip*\n");
+            return false;
+        }
+    }
+    printf("GPIO: usando %s\n", g_chip_name);
     return true;
 }
 
-// Write a GPIO pin (true = HIGH, false = LOW)
-// Uses /sys/class/gpio/export and /sys/class/gpio/gpioN/value
+bool gpio_hal_init(void) { return gpio_hal_init_chip("auto"); }
+
+const char* gpio_hal_chip_name(void) { return g_chip_name; }
+
+static bool request(int pin, bool out, int level, bool pullup) {
+    if (gpio_hal_fd < 0 || pin < 0 || pin > GPIO_MAX_PIN) return false;
+    if (!g_lines_init) lines_reset();
+    if (g_line[pin] >= 0) {
+        close(g_line[pin]);
+        g_line[pin] = -1;
+    }
+    struct gpio_v2_line_request req;
+    memset(&req, 0, sizeof req);
+    req.offsets[0] = (__u32)pin;
+    req.num_lines = 1;
+    snprintf(req.consumer, sizeof req.consumer, "cnc");
+    if (out) {
+        req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+        req.config.num_attrs = 1;
+        req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+        req.config.attrs[0].attr.values = level ? 1 : 0;
+        req.config.attrs[0].mask = 1;
+    } else {
+        req.config.flags = GPIO_V2_LINE_FLAG_INPUT |
+                           (pullup ? GPIO_V2_LINE_FLAG_BIAS_PULL_UP
+                                   : GPIO_V2_LINE_FLAG_BIAS_DISABLED);
+    }
+    if (ioctl(gpio_hal_fd, GPIO_V2_GET_LINE_IOCTL, &req) < 0) {
+        printf("GPIO%d: no se pudo reservar (%s)\n", pin, strerror(errno));
+        return false;
+    }
+    g_line[pin] = req.fd;
+    return true;
+}
+
+bool gpio_hal_set_output(int gpio) { return request(gpio, true, 0, false); }
+
+bool gpio_hal_set_input(int gpio, bool pullup) {
+    return request(gpio, false, 0, pullup);
+}
+
+bool gpio_hal_set_input_pullup(int gpio) {
+    return request(gpio, false, 0, true);
+}
+
 bool gpio_hal_write(int gpio, bool value) {
-    char path[64];
-    int fd;
-    char value_str[3];
-
-    // Convert boolean to string
-    snprintf(value_str, sizeof(value_str), "%s", value ? "1" : "0");
-
-    gpio_export_if_needed(gpio);
-
-    // Now write to the pin value file
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
-    fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        if (gpio >= 0 && gpio < 64 && !g_warned_write[gpio]) {
-            g_warned_write[gpio] = true;
-            printf("Error: Could not open GPIO %d value for write\n", gpio);
-        }
+    if (gpio < 0 || gpio > GPIO_MAX_PIN || !g_lines_init || g_line[gpio] < 0)
         return false;
-    }
-
-    if (write(fd, value_str, 1) != 1) {
-        if (gpio >= 0 && gpio < 64 && !g_warned_write[gpio]) {
-            g_warned_write[gpio] = true;
-            printf("Error: Could not write to GPIO %d\n", gpio);
-        }
-        close(fd);
-        return false;
-    }
-
-    close(fd);
-    return true;
+    struct gpio_v2_line_values v;
+    v.bits = value ? 1 : 0;
+    v.mask = 1;
+    return ioctl(g_line[gpio], GPIO_V2_LINE_SET_VALUES_IOCTL, &v) == 0;
 }
 
-// Read a GPIO pin (true = HIGH, false = LOW)
-// Uses /sys/class/gpio/gpioN/value
+int gpio_hal_read_raw(int gpio) {
+    if (gpio < 0 || gpio > GPIO_MAX_PIN || !g_lines_init || g_line[gpio] < 0)
+        return -1;
+    struct gpio_v2_line_values v;
+    v.bits = 0;
+    v.mask = 1;
+    if (ioctl(g_line[gpio], GPIO_V2_LINE_GET_VALUES_IOCTL, &v) < 0) return -1;
+    return (int)(v.bits & 1);
+}
+
 bool gpio_hal_read_ok(int gpio, bool *ok) {
-    char path[64];
-    char value = '0';
-    if (ok) *ok = false;
-
-    gpio_export_if_needed(gpio);
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/value", gpio);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        if (gpio >= 0 && gpio < 64 && !g_warned_read[gpio]) {
-            g_warned_read[gpio] = true;
-            printf("Error: Could not open GPIO %d value for read (revise permisos/exportacion; se silencia este aviso)\n", gpio);
-        }
-        return false;
-    }
-
-    if (read(fd, &value, 1) != 1) {
-        if (gpio >= 0 && gpio < 64 && !g_warned_read[gpio]) {
-            g_warned_read[gpio] = true;
-            printf("Error: Could not read GPIO %d\n", gpio);
-        }
-        close(fd);
-        return false;
-    }
-
-    close(fd);
-    if (ok) *ok = true;
-    return (value == '1');
+    int v = gpio_hal_read_raw(gpio);
+    if (ok) *ok = (v >= 0);
+    return v == 1;
 }
 
 bool gpio_hal_read(int gpio) {
-    bool ok = false;
-    return gpio_hal_read_ok(gpio, &ok);
+    int v = gpio_hal_read_raw(gpio);
+    return v > 0;
 }
 
-// Set GPIO as output
-bool gpio_hal_set_output(int gpio) {
-    gpio_export_if_needed(gpio);
-
-    // Set direction to out
-    char path[64];
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/direction", gpio);
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        printf("Error: Could not open GPIO %d direction\n", gpio);
-        return false;
-    }
-
-    if (write(fd, "out", 3) != 3) {
-        printf("Error: Could not set GPIO %d direction to out\n", gpio);
-        close(fd);
-        return false;
-    }
-
-    close(fd);
-    return true;
+int64_t gpio_hal_time_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-// Set GPIO as input with pull-up
-bool gpio_hal_set_input_pullup(int gpio) {
-    gpio_export_if_needed(gpio);
-
-    // Set direction to in
-    char path[64];
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/direction", gpio);
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        printf("Error: Could not open GPIO %d direction\n", gpio);
-        return false;
+static void sleep_until_ns(int64_t t) {
+    const int64_t SPIN_NS = 60000;   // los ultimos 60 us se esperan activamente
+    int64_t target = t - SPIN_NS;
+    if (gpio_hal_time_ns() < target) {
+        struct timespec ts;
+        ts.tv_sec = (time_t)(target / 1000000000LL);
+        ts.tv_nsec = (long)(target % 1000000000LL);
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
     }
-
-    if (write(fd, "in", 2) != 2) {
-        printf("Error: Could not set GPIO %d direction to in\n", gpio);
-        close(fd);
-        return false;
-    }
-
-    // Set pull-up (some implementations support this via /sys)
-    // For broad compatibility, we note this may not work on all Pis
-    snprintf(path, sizeof(path), "/sys/class/gpio/gpio%d/pullup", gpio);
-    fd = open(path, O_WRONLY);
-    if (fd >= 0) {
-        if (write(fd, "up", 2) != 2) {
-            printf("Warning: Could not set pull-up on GPIO %d\n", gpio);
-        }
-        close(fd);
-    } else {
-        printf("Warning: Pull-up sysfs not available on GPIO %d\n", gpio);
-    }
-
-    return true;
+    while (gpio_hal_time_ns() < t) {}
 }
 
-// Delay in microseconds using clock_nanosleep for precision
 void gpio_hal_delay_us(uint64_t us) {
-    struct timespec req;
-    req.tv_sec = 0;
-    req.tv_nsec = (long)(us * 1000);  // Convert us to ns
-    nanosleep(&req, NULL);
+    sleep_until_ns(gpio_hal_time_ns() + (int64_t)us * 1000);
 }
 
-// Delay in milliseconds
 void gpio_hal_delay_ms(uint64_t ms) {
-    struct timespec req;
-    req.tv_sec = (time_t)ms / 1000;
-    req.tv_nsec = (long)((ms % 1000) * 1000000);
-    nanosleep(&req, NULL);
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms % 1000) * 1000000ULL);
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
 }
 
-// Close GPIO subsystem
+void gpio_hal_realtime_thread(void) {
+    static bool locked = false;
+    if (!locked) {
+        mlockall(MCL_CURRENT | MCL_FUTURE);
+        locked = true;
+    }
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = 70;
+    if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
+        static bool warned = false;
+        if (!warned) {
+            printf("Aviso: sin prioridad tiempo real (%s). Funciona, con mas jitter.\n"
+                   "       Para activarla: sudo setcap cap_sys_nice+ep ./bin/App\n",
+                   strerror(errno));
+            warned = true;
+        }
+    }
+}
+
 void gpio_hal_close(void) {
+    if (g_lines_init) {
+        for (int i = 0; i <= GPIO_MAX_PIN; i++) {
+            if (g_line[i] >= 0) {
+                close(g_line[i]);
+                g_line[i] = -1;
+            }
+        }
+    }
     if (gpio_hal_fd >= 0) {
-        // gpiod_line_release would go here if using libgpiod
+        close(gpio_hal_fd);
         gpio_hal_fd = -1;
     }
     printf("GPIO HAL closed\n");
 }
 
-// Set global GPIO base (for register-mapped access - not used in sysfs mode)
 void gpio_hal_set_base(int base) {
-    gpio_hal_gpio_base = base;
-    // No-op in sysfs mode
+    (void)base;   // No-op: acceso por /dev/gpiochip, no por /dev/mem.
 }

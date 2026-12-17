@@ -3,943 +3,801 @@
 #include "stepper.h"
 #include "cnc_limits.h"
 #include "gpio_hal.h"
+#include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include <math.h>
 #include <poll.h>
 #include <unistd.h>
+#include <string>
+#include <vector>
 
-// Static state
-static GcodeParserState g_parser = {
-    0, 0, 0, true, true, false, false  // x=y=z=0, initialized, absolute, no feed, mm units
+// Interprete G-code (RS274/NGC basico) para 3 ejes.
+// Soportado: G0 G1 G2 G3 G4 G17-19 G20 G21 G28 G53 G54-59 G80-83 G90 G91
+//            G92 G92.1 G94 G98 G99 (y como no-op: G40 G49 G61 G64 G91.1)
+//            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M18 M30 M84 M114
+// No soportado (se informa como error): G38.x (probe), G43, G93/G95, G90.1.
+
+namespace {
+
+enum LineResult { LR_OK, LR_END, LR_ERR, LR_STOP };
+enum Res { RS_OK, RS_STOP, RS_ERR };
+
+struct Modal {
+    int  motion = 800;            // G*10: 0,10,20,30,800,810,820,830
+    int  plane = 17;
+    bool metric = true, absolute = true, retract_old = true;
+    int  cs = 54;
+    double feed = DEFAULT_FEED_RATE;   // mm/min
+    double spindle_speed = 0;
+    int  spindle = 0;                  // 0 off, 3 cw, 4 ccw
+    bool coolant = false;
+    int  tool = 0, loaded_tool = -1;
+    double g5x[6][3] = {};
+    double g92[3] = {0, 0, 0};
+    double pos[3] = {0, 0, 0};         // posicion de maquina (mm)
+    double c_r = 0, c_z = 0, c_q = 0, c_p = 0;
+    bool have_r = false, have_z = false;
 };
 
-FILE* g_current_file = nullptr;
-static char g_line_buffer[512];
-static int g_line_number = 0;
+Modal M;
+int g_line = 0;
+bool g_stop = false;
 
-// G-code word parsing parameters
-// Index 0-25 correspond to A-Z words
-static float g_words[26];
+struct Words {
+    bool has[26];
+    double v[26];
+    std::vector<int> g;      // G*10
+    std::vector<int> m;      // M
+    Words() { memset(has, 0, sizeof has); memset(v, 0, sizeof v); }
+};
 
-// Initialize G-code parser
-void gcode_parser_init(void) {
-    g_parser.x = 0;
-    g_parser.y = 0;
-    g_parser.z = 0;
-    g_parser.initialized = true;
-    g_parser.absolute = true;      // Default to absolute positioning
-    g_parser.feed_valid = false;   // No feed rate set yet
-    g_parser.inches = false;       // Default to millimeters
-    memset(g_words, 0, sizeof(g_words));
-    g_line_number = 0;
-    printf("G-code parser initialized (abs mm)\n");
+inline bool H(const Words& w, char c) { return w.has[c - 'A']; }
+inline double V(const Words& w, char c) { return w.v[c - 'A']; }
+
+double wco(int a) { return M.g5x[M.cs - 54][a] + M.g92[a]; }
+
+// Persistencia de cuentas de trabajo G54..G59 en wcs.conf (como grblHAL las
+// guarda en EEPROM; aqui en un archivo junto a cnc.conf).
+void wcs_save(void) {
+    FILE* f = fopen("wcs.conf", "w");
+    if (!f) return;
+    fprintf(f, "# wcs.conf - offsets de trabajo G54..G59 (mm)\n");
+    for (int i = 0; i < 6; i++)
+        fprintf(f, "G%d %.6f %.6f %.6f\n", 54 + i,
+                M.g5x[i][0], M.g5x[i][1], M.g5x[i][2]);
+    fclose(f);
 }
 
-// Parse a G-code line
-// Supports: comments (;), line numbers (N), spaces, mixed G/M codes
-// Returns true if line was parsed (even if no G/M words found)
-bool gcode_parser_parse_line(const char* line, GcodeCommand* cmd) {
-    if (!line || !cmd) return false;
-
-    // Clear command structure
-    memset(cmd, 0, sizeof(GcodeCommand));
-    cmd->has_g = false;
-    cmd->has_m = false;
-
-    // Make a copy to modify
-    char buf[512];
-    strncpy(buf, line, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-
-    // Remove comments: anything after semicolon at content start
-    char* comment = strchr(buf, ';');
-    if (comment) *comment = '\0';
-
-    // Trim leading whitespace
-    char* p = buf;
-    while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
-
-    // Handle line number N prefix
-    if (*p == 'N') {
-        p++;  // Skip N
-        while (*p == ' ') p++;  // Skip whitespace after N
+void wcs_load(void) {
+    FILE* f = fopen("wcs.conf", "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        char name[16];
+        double x, y, z;
+        if (sscanf(line, "%15s %lf %lf %lf", name, &x, &y, &z) != 4) continue;
+        if (name[0] != 'G') continue;
+        int cs = atoi(name + 1);
+        if (cs < 54 || cs > 59) continue;
+        M.g5x[cs - 54][0] = x;
+        M.g5x[cs - 54][1] = y;
+        M.g5x[cs - 54][2] = z;
     }
-
-    if (!*p) return false;  // Empty line after trimming
-
-    // Parse words - allow multiple G and M codes per line
-    memset(g_words, 0, sizeof(g_words));
-    cmd->has_g = false;
-    cmd->has_m = false;
-    cmd->has_x = false;
-    cmd->has_y = false;
-    cmd->has_z = false;
-    cmd->has_e = false;
-    cmd->has_f = false;
-    cmd->has_p = false;
-    cmd->has_r = false;
-    cmd->has_q = false;
-    cmd->has_s = false;
-    cmd->has_t = false;
-
-    while (*p) {
-        // Skip whitespace
-        while (*p && (*p == ' ' || *p == '\t')) p++;
-        if (!*p) break;
-
-        // Get the letter (must be alphabetic)
-        char letter = toupper(*p);
-        if (letter < 'A' || letter > 'Z') {
-            p++;  // Skip non-alpha character
-            continue;
-        }
-        p++;
-
-        // Get the value (number after letter)
-        char val_buf[32] = {0};
-        int vi = 0;
-
-        // Handle negative sign
-        bool negative = false;
-        if (*p == '-') {
-            negative = true;
-            p++;
-        }
-
-        // Collect digits and decimal point
-        while (*p && (*p >= '0' && *p <= '9' || *p == '.' || *p == '-')) {
-            if (vi < 31) {
-                val_buf[vi++] = *p;
-            }
-            p++;
-        }
-        val_buf[vi] = '\0';
-
-        if (vi > 0) {
-            float val = atof(val_buf);
-            if (negative) val = -val;
-
-            // Store word based on letter
-            int idx = letter - 'A';
-            g_words[idx] = val;
-
-            // Track which words were present
-            switch (letter) {
-                case 'G': cmd->has_g = true; break;
-                case 'M': cmd->has_m = true; break;
-                case 'X': cmd->has_x = true; break;
-                case 'Y': cmd->has_y = true; break;
-                case 'Z': cmd->has_z = true; break;
-                case 'E': cmd->has_e = true; break;
-                case 'F': cmd->has_f = true; break;
-                case 'P': cmd->has_p = true; break;
-                case 'R': cmd->has_r = true; break;
-                case 'Q': cmd->has_q = true; break;
-                case 'S': cmd->has_s = true; break;
-                case 'T': cmd->has_t = true; break;
-            }
-        }
-    }
-
-    // Extract command from parsed words
-    // G code: first G found becomes the active G code
-    // M code: first M found becomes the active M code
-    cmd->g_code = 0;
-    cmd->m_code = 0;
-    cmd->x = 0;
-    cmd->y = 0;
-    cmd->z = 0;
-    cmd->e = 0;
-    cmd->f = 0;
-    cmd->p = 0;
-    cmd->r = 0;
-    cmd->q = 0;
-    cmd->s = 0;
-    cmd->t = 0;
-
-    if (cmd->has_g) {
-        cmd->g_code = (uint8_t)g_words['G' - 'A'];
-    }
-    if (cmd->has_m) {
-        cmd->m_code = (uint8_t)g_words['M' - 'A'];
-    }
-    if (cmd->has_x) cmd->x = g_words['X' - 'A'];
-    if (cmd->has_y) cmd->y = g_words['Y' - 'A'];
-    if (cmd->has_z) cmd->z = g_words['Z' - 'A'];
-    if (cmd->has_e) cmd->e = g_words['E' - 'A'];
-    if (cmd->has_f) cmd->f = g_words['F' - 'A'];
-    if (cmd->has_p) cmd->p = g_words['P' - 'A'];
-    if (cmd->has_r) cmd->r = g_words['R' - 'A'];
-    if (cmd->has_q) cmd->q = g_words['Q' - 'A'];
-    if (cmd->has_s) cmd->s = g_words['S' - 'A'];
-    if (cmd->has_t) cmd->t = g_words['T' - 'A'];
-
-    // Update modal state
-    if (cmd->has_g) {
-        if (cmd->g_code == 90 || cmd->g_code == 91) {
-            g_parser.absolute = (cmd->g_code == 90);
-        }
-        // Other G codes update modal state as needed
-        else if (cmd->g_code == 20) g_parser.inches = true;
-        else if (cmd->g_code == 21) g_parser.inches = false;
-    }
-
-    // Track line number
-    g_line_number++;
-
-    return true;
+    fclose(f);
 }
 
-// Execute a parsed G-code command
-// Dispatches to appropriate handler based on G/M code
-bool gcode_parser_execute(GcodeCommand cmd) {
-    // Handle based on G/M code
-    switch (cmd.g_code) {
-        case 0:  // G00 - Rapid positioning
-            return gcode_handle_g00(cmd);
-        case 1:  // G01 - Linear interpolation
-            return gcode_handle_g01(cmd);
-        case 2:  // G02 - Circular interpolation CW
-        case 3:  // G03 - Circular interpolation CCW
-            printf("G%d: Circular interpolation not fully implemented yet\n", cmd.g_code);
-            return false;
-        case 4:  // G04 - Dwell
-            return gcode_handle_g4(cmd);
-        case 20: // G20 - Inches
-            g_parser.inches = true;
-            printf("G20: Inches mode\n");
-            return true;
-        case 21: // G21 - Millimeters
-            g_parser.inches = false;
-            printf("G21: Millimeters mode\n");
-            return true;
-        case 28: // G28 - Return to home position
-            return gcode_handle_g28(cmd);
-        case 40: // G40 - Tool nose radius compensation off
-            printf("G40: Tool radius compensation off\n");
-            return true;
-        case 41: // G41 - Tool nose radius compensation on (left)
-            printf("G41: Tool radius compensation on (left)\n");
-            return true;
-        case 42: // G42 - Tool nose radius compensation on (right)
-            printf("G42: Tool radius compensation on (right)\n");
-            return true;
-        case 43: // G43 - Tool length compensation on
-            printf("G43: Tool length compensation on\n");
-            return true;
-        case 49: // G49 - Tool length compensation off
-            printf("G49: Tool length compensation off\n");
-            return true;
-        case 53: // G53 - Machine coordinate system
-            return gcode_handle_g53(cmd);
-        case 54: // G54 - Work coordinate system 1
-            return gcode_handle_g54(cmd);
-        case 55: // G55 - Work coordinate system 2
-            return gcode_handle_g55(cmd);
-        case 56: // G56 - Work coordinate system 3
-            return gcode_handle_g56(cmd);
-        case 57: // G57 - Work coordinate system 4
-            return gcode_handle_g57(cmd);
-        case 58: // G58 - Work coordinate system 5
-            return gcode_handle_g58(cmd);
-        case 59: // G59 - Work coordinate system 6
-            return gcode_handle_g59(cmd);
-        case 80: // G80 - Cancel canned cycle
-            return gcode_handle_g80(cmd);
-        case 81: // G81 - Drilling canned cycle
-            return gcode_handle_g81(cmd);
-        case 82: // G82 - Peck drilling canned cycle
-            return gcode_handle_g82(cmd);
-        case 83: // G83 - Deep drilling canned cycle
-            return gcode_handle_g83(cmd);
-        case 90: // G90 - Absolute positioning
-            g_parser.absolute = true;
-            printf("G90: Absolute positioning\n");
-            return true;
-        case 91: // G91 - Incremental positioning
-            g_parser.absolute = false;
-            printf("G91: Incremental positioning\n");
-            return true;
-        case 92: // G92 - Set coordinate system
-            return gcode_handle_g92(cmd);
-        case 94: // G94 - Feed rate in units/min
-            g_parser.feed_valid = true;
-            printf("G94: Feed rate units/min\n");
-            return true;
-        case 95: // G95 - Feed rate in units/rev
-            printf("G95: Feed rate units/rev (not fully supported)\n");
-            return true;
-        default:
-            printf("G%d: Not handled (G code %d)\n", cmd.g_code, cmd.g_code);
-            return false;
-    }
+// ------------------------- control de consola --------------------------------
+int read_ctrl_nb(void) {
+    struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) return -1;
+    char c = 0;
+    if (read(STDIN_FILENO, &c, 1) != 1) return -1;
+    return (unsigned char)c;
 }
 
-// Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
-// Devuelve 1 = continuar, 0 = pausado hasta reanudar, -1 = cancelar.
-static int console_control_check(void) {
-    struct pollfd pfd;
-    pfd.fd = STDIN_FILENO;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & POLLIN)) return 1;
-    char ch = 0;
-    if (read(STDIN_FILENO, &ch, 1) != 1) return 1;
-    if (ch == 'q' || ch == 'Q') return -1;
-    if (ch == 'p' || ch == 'P') {
-        printf("\n[PAUSA] Ejecucion en pausa. 'r' + Enter para reanudar, 'q' para detener.\n");
-        while (true) {
-            struct pollfd pp;
-            pp.fd = STDIN_FILENO;
-            pp.events = POLLIN;
-            pp.revents = 0;
-            if (poll(&pp, 1, 200) > 0 && (pp.revents & POLLIN)) {
-                char c = 0;
-                if (read(STDIN_FILENO, &c, 1) == 1) {
-                    if (c == 'q' || c == 'Q') return -1;
-                    if (c == 'r' || c == 'R' || c == '\n') {
-                        printf("[REANUDAR]\n");
-                        return 1;
-                    }
+void drain_line(void) {
+    while (read_ctrl_nb() >= 0) {}
+}
+
+// Espera Enter/'r' para seguir; 'q' cancela. Devuelve false si se cancelo.
+bool wait_user(const char* msg) {
+    printf("\n%s\n", msg);
+    fflush(stdout);
+    drain_line();
+    for (;;) {
+        struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+        if (poll(&pfd, 1, 200) > 0 && (pfd.revents & POLLIN)) {
+            char c = 0;
+            if (read(STDIN_FILENO, &c, 1) == 1) {
+                if (c == 'q' || c == 'Q') return false;
+                if (c == 'r' || c == 'R' || c == '\n' || c == '\r' || c == ' ') {
+                    drain_line();
+                    return true;
                 }
             }
         }
     }
-    return 1;
 }
 
-// Process NC file (streaming)
-// Opens file, homes axes at start, processes line by line
-bool gcode_parser_process_file(const char* filename) {
-    if (!filename) return false;
+// Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
+// Devuelve 1 = continuar, -1 = cancelar.
+int console_control_check(void) {
+    for (;;) {
+        int c = read_ctrl_nb();
+        if (c < 0) return 1;
+        if (c == 'q' || c == 'Q') return -1;
+        if (c == 'p' || c == 'P') {
+            printf("\n[PAUSA] Ejecucion en pausa. Enter/r = reanudar, q = detener.\n");
+            fflush(stdout);
+            drain_line();
+            if (!wait_user("[PAUSA] Esperando...")) return -1;
+            printf("[REANUDAR]\n");
+            fflush(stdout);
+        }
+    }
+}
 
-    // Close any existing file
-    if (g_current_file) {
-        fclose(g_current_file);
-        g_current_file = nullptr;
+LineResult fail(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+LineResult fail(const char* fmt, ...) {
+    char b[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (g_line > 0) printf("*** ERROR L%d: %s\n", g_line, b);
+    else printf("*** ERROR: %s\n", b);
+    return LR_ERR;
+}
+
+void modal_reset(void) {
+    M.motion = 800;
+    M.plane = 17;
+    M.metric = true;
+    M.absolute = true;
+    M.retract_old = true;
+    M.feed = cnf.default_feed > 0 ? cnf.default_feed : DEFAULT_FEED_RATE;
+    M.spindle_speed = 0;
+    M.coolant = false;
+    M.have_r = M.have_z = false;
+    M.cs = 54;
+}
+
+// ------------------------- tokenizador ---------------------------------------
+bool tokenize(const char* line, Words& w, std::string& err) {
+    std::string s;
+    for (const char* p = line; *p; p++) {
+        if (*p == ';') break;
+        if (*p == '(') {
+            while (*p && *p != ')') p++;
+            if (!*p) break;
+            continue;
+        }
+        if (isspace((unsigned char)*p) || *p == '%') continue;
+        s += (char)toupper((unsigned char)*p);
+    }
+    size_t i = 0;
+    if (i < s.size() && s[i] == '/') i++;      // block delete: se ejecuta igual
+    while (i < s.size()) {
+        char L = s[i++];
+        if (L < 'A' || L > 'Z') {
+            char b[48];
+            snprintf(b, sizeof b, "caracter invalido '%c'", L);
+            err = b;
+            return false;
+        }
+        size_t st = i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
+        size_t digits = 0;
+        while (i < s.size() && (isdigit((unsigned char)s[i]) || s[i] == '.')) {
+            if (s[i] != '.') digits++;
+            i++;
+        }
+        if (digits == 0) {
+            char b[48];
+            snprintf(b, sizeof b, "falta valor tras '%c'", L);
+            err = b;
+            return false;
+        }
+        double v = strtod(s.substr(st, i - st).c_str(), NULL);
+        if (L == 'N') continue;
+        if (L == 'G') w.g.push_back((int)lround(v * 10.0));
+        else if (L == 'M') w.m.push_back((int)lround(v));
+        else { w.has[L - 'A'] = true; w.v[L - 'A'] = v; }
+    }
+    return true;
+}
+
+// ------------------------- utilidades de ejecucion ---------------------------
+void out_pin(int pin, int on_level, bool on) {
+    if (pin >= 0) gpio_hal_write(pin, on ? (on_level != 0) : (on_level == 0));
+}
+
+void spindle_apply(bool on) { out_pin(cnf.spindle_pin, cnf.spindle_level, on); }
+void coolant_apply(bool on) { out_pin(cnf.coolant_pin, cnf.coolant_level, on); }
+
+Res motion_to(const double t[3], double feed, bool rapid) {
+    if (cnf.soft_limits) {
+        for (int a = 0; a < 3; a++) {
+            double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+            if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
+                static const char* names[3] = { "X", "Y", "Z" };
+                fail("Limite blando %s: %.3f (rango 0..%.0f maq.)", names[a], t[a], max_mm);
+                return RS_ERR;
+            }
+        }
+    }
+    double dx = t[0] - M.pos[0];
+    double dy = t[1] - M.pos[1];
+    double dz = t[2] - M.pos[2];
+    bool moved;
+    if (rapid) {
+        // Aproximacion rapida: avance alto pero limitado por el driver actual.
+        moved = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, 0.0f);
+    } else {
+        moved = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, (float)feed);
+    }
+    gcode_sync_position();
+    if (!moved) return RS_STOP;
+    return RS_OK;
+}
+
+Res dwell(double secs) {
+    int64_t left_ns = (int64_t)(secs * 1e9);
+    int64_t last = gpio_hal_time_ns();
+    while (left_ns > 0) {
+        int ctrl = console_control_check();
+        if (ctrl < 0 || g_stop) return RS_STOP;
+        int64_t now = gpio_hal_time_ns();
+        left_ns -= now - last;
+        last = now;
+        gpio_hal_delay_ms(10);
+    }
+    return RS_OK;
+}
+
+void calc_target(const Words& w, bool g53, double unit, double t[3]) {
+    for (int a = 0; a < 3; a++) {
+        char L = (char)('X' + a);
+        if (H(w, L)) {
+            double v = V(w, L) * unit;
+            if (g53) t[a] = v;
+            else if (M.absolute) t[a] = v + wco(a);
+            else t[a] = M.pos[a] + v;
+        } else {
+            t[a] = M.pos[a];
+        }
+    }
+}
+
+// ------------------------- arcos ---------------------------------------------
+Res do_arc(const Words& w, const double t[3], bool cw, double unit) {
+    int a0, a1, a2;
+    char o0, o1;
+    switch (M.plane) {
+        case 17: a0 = 0; a1 = 1; a2 = 2; o0 = 'I'; o1 = 'J'; break;
+        case 18: a0 = 2; a1 = 0; a2 = 1; o0 = 'K'; o1 = 'I'; break;
+        default: a0 = 1; a1 = 2; a2 = 0; o0 = 'J'; o1 = 'K'; break;
+    }
+    double s[3] = { M.pos[0], M.pos[1], M.pos[2] };
+    double off0, off1;
+    if (H(w, 'R')) {
+        double r = V(w, 'R') * unit;
+        double x = t[a0] - s[a0], y = t[a1] - s[a1];
+        double d = hypot(x, y);
+        if (d < 1e-9) {
+            fail("Arco con R sin desplazamiento (use I/J)");
+            return RS_ERR;
+        }
+        double h2 = 4.0 * r * r - x * x - y * y;
+        if (h2 < 0) {
+            fail("Arco R imposible (radio < semicuerda)");
+            return RS_ERR;
+        }
+        double h = -sqrt(h2) / d;
+        if (!cw) h = -h;
+        if (r < 0) h = -h;
+        off0 = 0.5 * (x - y * h);
+        off1 = 0.5 * (y + x * h);
+    } else {
+        if (!H(w, o0) && !H(w, o1)) {
+            fail("Arco sin I/J/K ni R");
+            return RS_ERR;
+        }
+        off0 = H(w, o0) ? V(w, o0) * unit : 0.0;
+        off1 = H(w, o1) ? V(w, o1) * unit : 0.0;
+    }
+    const double c0 = s[a0] + off0, c1 = s[a1] + off1;
+    const double r0 = -off0, r1 = -off1;
+    const double rt0 = t[a0] - c0, rt1 = t[a1] - c1;
+    const double radius = hypot(r0, r1);
+    if (radius < 1e-6) {
+        fail("Arco de radio cero");
+        return RS_ERR;
+    }
+    const double dr = fabs(hypot(rt0, rt1) - radius);
+    if (dr > 0.05 + 0.002 * radius) {
+        fail("Arco: radio inicio/fin difiere %.3f mm", dr);
+        return RS_ERR;
+    }
+    double ang = atan2(r0 * rt1 - r1 * rt0, r0 * rt0 + r1 * rt1);
+    if (cw) { if (ang >= -5e-7) ang -= 2.0 * M_PI; }
+    else    { if (ang <=  5e-7) ang += 2.0 * M_PI; }
+
+    const double tol = cnf.arc_tolerance > 1e-4f ? (double)cnf.arc_tolerance : 0.01;
+    int segs = 1;
+    if (2.0 * radius > tol)
+        segs = (int)floor(fabs(0.5 * ang * radius) / sqrt(tol * (2.0 * radius - tol)));
+    if (segs < 1) segs = 1;
+    if (segs > 20000) segs = 20000;
+    const double a_start = atan2(r1, r0);
+    const double dz = t[a2] - s[a2];
+    for (int i = 1; i < segs; i++) {
+        int ctrl = console_control_check();
+        if (ctrl < 0 || g_stop) return RS_STOP;
+        double th = a_start + ang * (double)i / (double)segs;
+        double pt[3];
+        pt[a0] = c0 + radius * cos(th);
+        pt[a1] = c1 + radius * sin(th);
+        pt[a2] = s[a2] + dz * (double)i / (double)segs;
+        Res r = motion_to(pt, M.feed, false);
+        if (r != RS_OK) return r;
+    }
+    return motion_to(t, M.feed, false);
+}
+
+// ------------------------- ciclos G81/G82/G83 --------------------------------
+Res do_canned(const Words& w, double unit) {
+    if (H(w, 'R')) { M.c_r = V(w, 'R'); M.have_r = true; }
+    if (H(w, 'Z')) { M.c_z = V(w, 'Z'); M.have_z = true; }
+    if (H(w, 'Q')) M.c_q = V(w, 'Q');
+    if (H(w, 'P')) M.c_p = V(w, 'P');
+    if (!M.have_r || !M.have_z) {
+        fail("Ciclo de taladrado: faltan R/Z");
+        return RS_ERR;
     }
 
-    g_current_file = fopen(filename, "r");
-    if (!g_current_file) {
+    const bool inc = !M.absolute;
+    const double cur_z = M.pos[2];
+    const double zoff = wco(2);
+    const double r_m = inc ? cur_z + M.c_r * unit : M.c_r * unit + zoff;
+    const double z_m = inc ? r_m + M.c_z * unit : M.c_z * unit + zoff;
+    if (z_m >= r_m) {
+        fail("Ciclo: Z debe estar por debajo de R");
+        return RS_ERR;
+    }
+    const double old_z = cur_z > r_m ? cur_z : r_m;
+
+    double tx = M.pos[0], ty = M.pos[1];
+    if (H(w, 'X')) tx = inc ? M.pos[0] + V(w, 'X') * unit : V(w, 'X') * unit + wco(0);
+    if (H(w, 'Y')) ty = inc ? M.pos[1] + V(w, 'Y') * unit : V(w, 'Y') * unit + wco(1);
+
+    Res r;
+    double p[3];
+    if (cur_z < r_m) {
+        p[0] = M.pos[0]; p[1] = M.pos[1]; p[2] = r_m;
+        if ((r = motion_to(p, M.feed, true)) != RS_OK) return r;
+    }
+    p[0] = tx; p[1] = ty; p[2] = M.pos[2];
+    if ((r = motion_to(p, M.feed, true)) != RS_OK) return r;
+    p[2] = r_m;
+    if ((r = motion_to(p, M.feed, true)) != RS_OK) return r;
+
+    if (M.motion == 830) {
+        const double q = M.c_q * unit;
+        if (q <= 0) {
+            fail("G83 requiere Q > 0");
+            return RS_ERR;
+        }
+        double depth = r_m;
+        for (;;) {
+            double next = z_m > depth - q ? z_m : depth - q;
+            p[2] = next;
+            if ((r = motion_to(p, M.feed, false)) != RS_OK) return r;
+            if (next <= z_m + 1e-9) break;
+            p[2] = r_m;
+            if ((r = motion_to(p, M.feed, true)) != RS_OK) return r;
+            depth = next;
+            double back = depth + 0.5;
+            p[2] = r_m < back ? r_m : back;
+            if ((r = motion_to(p, M.feed, true)) != RS_OK) return r;
+        }
+    } else {
+        p[2] = z_m;
+        if ((r = motion_to(p, M.feed, false)) != RS_OK) return r;
+        if (M.motion == 820 && M.c_p > 0) {
+            if ((r = dwell(M.c_p)) != RS_OK) return r;
+        }
+    }
+    p[2] = M.retract_old ? old_z : r_m;
+    return motion_to(p, M.feed, true);
+}
+
+Res do_home(const Words& w) {
+    bool any = H(w, 'X') || H(w, 'Y') || H(w, 'Z');
+    static const int order[3] = { 2, 0, 1 };   // Z, X, Y
+    bool ok = true;
+    for (int i = 0; i < 3 && ok; i++) {
+        int a = order[i];
+        if (!any || H(w, (char)('X' + a))) {
+            int ctrl = console_control_check();
+            if (ctrl < 0 || g_stop) return RS_STOP;
+            ok = limits_homming_axis(a);
+        }
+    }
+    gcode_sync_position();
+    if (!ok) return RS_STOP;
+    return RS_OK;
+}
+
+LineResult to_lr(Res r) { return r == RS_OK ? LR_OK : (r == RS_STOP ? LR_STOP : LR_ERR); }
+
+// ------------------------- linea completa ------------------------------------
+LineResult exec_words(const Words& w) {
+    bool g53 = false, g4 = false, g28 = false, g92 = false, g921 = false;
+    bool g10 = false;
+    int probe_cmd = 0;
+    int mot = -1;
+    for (int g : w.g) {
+        switch (g) {
+            case 0: case 10: case 20: case 30:
+            case 800: case 810: case 820: case 830: mot = g; break;
+            case 100: g10 = true; break;
+            case 382: case 383: probe_cmd = g; break;
+            case 40: g4 = true; break;
+            case 170: case 180: case 190: M.plane = g / 10; break;
+            case 200: M.metric = false; break;
+            case 210: M.metric = true; break;
+            case 280: g28 = true; break;
+            case 530: g53 = true; break;
+            case 540: case 550: case 560: case 570: case 580: case 590:
+                M.cs = g / 10; break;
+            case 900: M.absolute = true; break;
+            case 910: M.absolute = false; break;
+            case 920: g92 = true; break;
+            case 921: g921 = true; break;
+            case 940: break;
+            case 980: M.retract_old = true; break;
+            case 990: M.retract_old = false; break;
+            case 400: case 490: case 610: case 640: case 911: break;
+            case 930: case 950: return fail("G%d no soportado (solo G94)", g / 10);
+            case 901: return fail("G90.1 no soportado (arcos con IJK incrementales)");
+            case 430: return fail("G43 no soportado");
+            default: return fail("G%g no soportado", g / 10.0);
+        }
+    }
+    const double unit = M.metric ? 1.0 : 25.4;
+
+    if (H(w, 'F')) {
+        if (V(w, 'F') <= 0) return fail("F invalido");
+        M.feed = V(w, 'F') * unit;
+    }
+    if (H(w, 'S')) M.spindle_speed = V(w, 'S');
+    if (H(w, 'T')) M.tool = (int)V(w, 'T');
+
+    // G10 L2 Pn: fija el offset de G54..G59 a los valores X/Y/Z dados.
+    // G10 L20 Pn: fija el offset para que la posicion actual lea X/Y/Z.
+    if (g10) {
+        int L = H(w, 'L') ? (int)lround(V(w, 'L')) : 0;
+        int P = H(w, 'P') ? (int)lround(V(w, 'P')) : 0;
+        if (L != 2 && L != 20) return fail("G10: solo L2 y L20");
+        if (P < 1 || P > 6) return fail("G10: P debe estar entre 1 y 6 (G54..G59)");
+        for (int a = 0; a < 3; a++) {
+            char Lc = (char)('X' + a);
+            if (!H(w, Lc)) continue;
+            double v = V(w, Lc) * unit;
+            if (L == 2) M.g5x[P - 1][a] = v;
+            else M.g5x[P - 1][a] = M.pos[a] - M.g92[a] - v;
+        }
+        wcs_save();
+        printf("G10 L%d P%d (G%d): X=%.3f Y=%.3f Z=%.3f\n", L, P, 53 + P,
+               M.g5x[P - 1][0], M.g5x[P - 1][1], M.g5x[P - 1][2]);
+        return LR_OK;
+    }
+
+    // M-codes: clasificar
+    bool m6 = false, m_sp = false, m_cl = false;
+    int sp = 0;
+    bool cl = false;
+    std::vector<int> post;
+    for (int m : w.m) {
+        switch (m) {
+            case 6: m6 = true; break;
+            case 3: case 4: m_sp = true; sp = m; break;
+            case 5: m_sp = true; sp = 0; break;
+            case 7: case 8: case 10: m_cl = true; cl = true; break;
+            case 9: case 11: m_cl = true; cl = false; break;
+            case 0: case 1: case 2: case 30: case 18: case 84: case 114:
+                post.push_back(m); break;
+            default: return fail("M%d no soportado", m);
+        }
+    }
+
+    Res r = RS_OK;
+    if (m6) {
+        spindle_apply(false);
+        M.spindle = 0;
+        if (M.tool != M.loaded_tool) {
+            char b[96];
+            snprintf(b, sizeof b, "M6: Cambie a herramienta T%d. Enter=seguir, q=detener", M.tool);
+            if (!wait_user(b)) return LR_STOP;
+            M.loaded_tool = M.tool;
+        }
+    }
+    if (m_sp) {
+        M.spindle = sp;
+        spindle_apply(sp != 0);
+        if (cnf.spindle_pin < 0 && sp) printf("Aviso: M%d sin salida de husillo (spindle_pin=-1)\n", sp);
+        else printf("M%d: husillo %s%s\n", sp, sp ? "ON" : "OFF", sp ? (sp == 4 ? " (CCW)" : " (CW)") : "");
+    }
+    if (m_cl) {
+        M.coolant = cl;
+        coolant_apply(cl);
+        printf("Refrigerante %s\n", cl ? "ON" : "OFF");
+    }
+    if (g4) {
+        double secs = H(w, 'P') ? V(w, 'P') : (H(w, 'S') ? V(w, 'S') : 0.0);
+        if (secs < 0) return fail("G4: P negativo");
+        if ((r = dwell(secs)) != RS_OK) return to_lr(r);
+    }
+
+    const bool ax = H(w, 'X') || H(w, 'Y') || H(w, 'Z');
+    if (g921) {
+        for (int a = 0; a < 3; a++) M.g92[a] = 0;
+    }
+    if (g92) {
+        if (!ax) return fail("G92 sin ejes");
+        for (int a = 0; a < 3; a++) {
+            char L = (char)('X' + a);
+            if (!H(w, L)) continue;
+            M.g92[a] = M.pos[a] - M.g5x[M.cs - 54][a] - V(w, L) * unit;
+        }
+    }
+    if (g28) {
+        if ((r = do_home(w)) != RS_OK) return to_lr(r);
+    }
+
+    // Sonda G38.2 (error si no toca) / G38.3 (toque o fin sin error).
+    if (probe_cmd) {
+        if (g53) return fail("G53 no permitido con sonda");
+        if (cnf.probe_pin < 0) return fail("Sonda no configurada (probe_pin = -1)");
+        if (stepper_probe_triggered()) return fail("Sonda activa antes de mover");
+        if (!ax) return fail("G38.%d sin ejes", probe_cmd == 382 ? 2 : 3);
+        double t[3];
+        calc_target(w, false, unit, t);
+        if (cnf.soft_limits) {
+            for (int a = 0; a < 3; a++) {
+                double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+                if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
+                    static const char* names[3] = { "X", "Y", "Z" };
+                    fail("Limite blando %s: %.3f (rango 0..%.0f maq.)", names[a], t[a], max_mm);
+                    return LR_ERR;
+                }
+            }
+        }
+        gcode_sync_position();
+        int pr = stepper_probe_move_mm((float)(t[0] - M.pos[0]), (float)(t[1] - M.pos[1]),
+                                        (float)(t[2] - M.pos[2]), (float)M.feed);
+        gcode_sync_position();
+        if (pr < 0) return fail("Sonda: movimiento detenido por limite");
+        gcode_parser_report_position();
+        if (pr == 1) return LR_OK;
+        if (probe_cmd == 382) return fail("G38.2: la sonda no toco el material");
+        printf("G38.3: sin contacto\n");
+        return LR_OK;
+    }
+
+    if (mot >= 0) M.motion = mot;
+    const bool arcw = H(w, 'I') || H(w, 'J') || H(w, 'K') || H(w, 'R');
+    const bool canned = (M.motion == 810 || M.motion == 820 || M.motion == 830);
+    const bool arc = (M.motion == 20 || M.motion == 30);
+    bool do_motion = false;
+    if (!g28 && !g92) {
+        if (ax) do_motion = true;
+        if (arc && (arcw || mot >= 0)) do_motion = true;
+        if (canned && mot >= 0) do_motion = true;
+        if (M.motion == 800 && (ax || arcw)) return fail("Palabras de eje sin G0/G1/G2/G3");
+    }
+    if (g53 && M.motion != 0 && M.motion != 10) return fail("G53 solo con G0/G1");
+    if (do_motion) {
+        double t[3];
+        calc_target(w, g53, unit, t);
+        switch (M.motion) {
+            case 0:  r = motion_to(t, 0.0, true); break;
+            case 10: r = motion_to(t, M.feed, false); break;
+            case 20: case 30: r = do_arc(w, t, M.motion == 20, unit); break;
+            case 810: case 820: case 830: r = do_canned(w, unit); break;
+            default: r = RS_OK; break;
+        }
+        if (r != RS_OK) return to_lr(r);
+    }
+
+    for (int m : post) {
+        switch (m) {
+            case 0: case 1: {
+                const char* txt = m == 0 ? "M0: Pausa. Enter=seguir, q=detener"
+                                         : "M1: Pausa. Enter=seguir, q=detener";
+                if (!wait_user(txt)) return LR_STOP;
+                break;
+            }
+            case 2: case 30:
+                spindle_apply(false);
+                coolant_apply(false);
+                M.spindle = 0;
+                M.coolant = false;
+                return LR_END;
+            case 18: case 84:
+                stepper_set_enable(false);
+                printf("M%d: motores deshabilitados\n", m);
+                break;
+            case 114: {
+                gcode_parser_report_position();
+                break;
+            }
+        }
+    }
+    return LR_OK;
+}
+
+LineResult exec_text(const char* line) {
+    Words w;
+    std::string err;
+    if (!tokenize(line, w, err)) return fail("%s", err.c_str());
+    if (w.g.empty() && w.m.empty()) {
+        bool any = false;
+        for (int i = 0; i < 26; i++) any |= w.has[i];
+        if (!any) return LR_OK;                 // linea vacia o solo comentario
+    }
+    return exec_words(w);
+}
+
+} // namespace
+
+// ============================== API publica ==================================
+void gcode_parser_init(void) {
+    // Configurar salidas de husillo/refrigerante (si existen) apagadas.
+    if (cnf.spindle_pin >= 0) {
+        gpio_hal_set_output(cnf.spindle_pin);
+        out_pin(cnf.spindle_pin, cnf.spindle_level, false);
+    }
+    if (cnf.coolant_pin >= 0) {
+        gpio_hal_set_output(cnf.coolant_pin);
+        out_pin(cnf.coolant_pin, cnf.coolant_level, false);
+    }
+    if (cnf.probe_pin >= 0) {
+        gpio_hal_set_input(cnf.probe_pin, cnf.probe_active_low);
+        printf("Sonda: GPIO%d (%s)\n", cnf.probe_pin,
+               cnf.probe_active_low ? "activo-bajo" : "activo-alto");
+    } else {
+        printf("Sonda: deshabilitada (probe_pin = -1)\n");
+    }
+    modal_reset();
+    memset(M.g5x, 0, sizeof M.g5x);
+    memset(M.g92, 0, sizeof M.g92);
+    wcs_load();
+    gcode_sync_position();
+    g_line = 0;
+    g_stop = false;
+    printf("G-code parser initialized (abs mm)\n");
+}
+
+void gcode_parser_shutdown(void) {
+    spindle_apply(false);
+    coolant_apply(false);
+}
+
+void gcode_sync_position(void) {
+    CncPosition p = stepper_get_position();
+    M.pos[0] = p.x;
+    M.pos[1] = p.y;
+    M.pos[2] = p.z;
+}
+
+void gcode_parser_set_position(float x, float y, float z) {
+    M.pos[0] = x;
+    M.pos[1] = y;
+    M.pos[2] = z;
+}
+
+void gcode_parser_get_position(float* x, float* y, float* z) {
+    if (x) *x = (float)M.pos[0];
+    if (y) *y = (float)M.pos[1];
+    if (z) *z = (float)M.pos[2];
+}
+
+void gcode_get_wco(float out[3]) {
+    for (int a = 0; a < 3; a++) out[a] = (float)wco(a);
+}
+
+void gcode_mpos_to_wpos(const float m[3], float w[3]) {
+    float o[3];
+    gcode_get_wco(o);
+    for (int a = 0; a < 3; a++) w[a] = m[a] - o[a];
+}
+
+void gcode_set_origin_here(void) {
+    gcode_sync_position();
+    for (int a = 0; a < 3; a++) {
+        M.g5x[M.cs - 54][a] = M.pos[a];
+        M.g92[a] = 0;
+    }
+    wcs_save();
+}
+
+GcodeParserState gcode_parser_get_state(void) {
+    GcodeParserState s;
+    s.x = (float)M.pos[0];
+    s.y = (float)M.pos[1];
+    s.z = (float)M.pos[2];
+    s.initialized = true;
+    s.absolute = M.absolute;
+    s.feed_valid = true;
+    s.inches = !M.metric;
+    return s;
+}
+
+void gcode_parser_report_position(void) {
+    float mp[3] = { (float)M.pos[0], (float)M.pos[1], (float)M.pos[2] };
+    float wp[3];
+    gcode_mpos_to_wpos(mp, wp);
+    printf("MPos X=%.3f Y=%.3f Z=%.3f | WPos X=%.3f Y=%.3f Z=%.3f\n",
+           mp[0], mp[1], mp[2], wp[0], wp[1], wp[2]);
+}
+
+bool gcode_exec_line(const char* line) {
+    g_line = 0;
+    g_stop = false;
+    return exec_text(line) != LR_ERR;
+}
+
+bool gcode_parser_process_file(const char* filename) {
+    if (!filename) return false;
+    if (cnf.require_homing && !limits_are_all_homed()) {
+        printf("Haga HOME primero (require_homing=1 en cnc.conf)\n");
+        return false;
+    }
+    FILE* f = fopen(filename, "r");
+    if (!f) {
         printf("Error: Cannot open file %s\n", filename);
         return false;
     }
-
     printf("Processing file: %s\n", filename);
-
-    // Home axes at start (respecting config)
-    limits_home_all();
-
-    // Process line by line
-    char line[512];
-    GcodeCommand cmd;
-    bool had_errors = false;
-
     printf("Controles durante la ejecucion: 'p'=pausar, 'q'=detener\n");
 
-    while (fgets(line, sizeof(line), g_current_file)) {
+    stepper_set_enable(true);
+    modal_reset();
+    gcode_sync_position();
+    spindle_apply(false);
+    M.spindle = 0;
+
+    char buf[512];
+    bool completed = false, stopped = false;
+    g_stop = false;
+    g_line = 0;
+    while (fgets(buf, sizeof buf, f)) {
+        g_line++;
         int ctrl = console_control_check();
-        if (ctrl < 0) {
-            printf("Ejecucion cancelada por el usuario en la linea %d\n", g_line_number);
-            fclose(g_current_file);
-            g_current_file = nullptr;
-            return false;
-        }
-        // Parse the line
-        if (!gcode_parser_parse_line(line, &cmd)) {
-            printf("Skipping line %d (parse error)\n", g_line_number);
-            continue; // Skip empty/invalid lines
-        }
-
-        // Report progress every 10 lines or on major commands
-        if (g_line_number % 10 == 0 || cmd.g_code == 1 || cmd.g_code == 0) {
-            printf("Line %d: G%d M%d X%.2f Y%.2f Z%.2f F%.1f\n",
-                   g_line_number, cmd.g_code, cmd.m_code,
-                   cmd.x, cmd.y, cmd.z, cmd.f);
-        }
-
-        // Check for limit switches before moving (G01 only)
-        if (limits_any_triggered() && cmd.g_code == 1) {
-            printf("Limit switch triggered at line %d, pausing\n", g_line_number);
-            // In real implementation, pause and wait for user
+        if (ctrl < 0) { stopped = true; break; }
+        size_t n = strlen(buf);
+        if (n == sizeof(buf) - 1 && buf[n - 1] != '\n' && !feof(f)) {
+            fail("linea demasiado larga");
             break;
         }
-
-        // Execute the command
-        bool result = gcode_parser_execute(cmd);
-
-        if (!result) {
-            printf("Unrecognized at line %d: G%d M%d\n", g_line_number, cmd.g_code, cmd.m_code);
-            had_errors = true;
-        }
+        LineResult r = exec_text(buf);
+        if (r == LR_ERR) break;
+        if (r == LR_STOP) { stopped = true; break; }
+        if (r == LR_END) { completed = true; break; }
     }
-
-    // End of file
-    fclose(g_current_file);
-    g_current_file = nullptr;
-
-    // Return to origin (machine zero)
-    printf("File complete, returning to origin\n");
-    gcode_parser_set_position(0, 0, 0);
-
-    return !had_errors;  // Return true if no errors, or still true but flag set
-}
-
-// Read next line from current file
-// Returns true if line read, false at EOF or error
-bool gcode_parser_get_next_line(const char* filename, char* buffer, int max_len) {
-    if (!g_current_file) return false;
-
-    if (fgets(buffer, max_len, g_current_file)) {
-        // Remove trailing newline
-        int len = strlen(buffer);
-        if (len > 0 && buffer[len-1] == '\n') {
-            buffer[len-1] = '\0';
-        }
-        if (len > 0 && buffer[len-1] == '\r') {
-            buffer[len-1] = '\0';
-        }
-        return true;
-    }
-    return false;
-}
-
-// Set current position
-// Updates parser position; does NOT move steppers
-void gcode_parser_set_position(float x, float y, float z) {
-    g_parser.x = x;
-    g_parser.y = y;
-    g_parser.z = z;
-}
-
-// Get current position from parser
-void gcode_parser_get_position(float* x, float* y, float* z) {
-    if (x) *x = g_parser.x;
-    if (y) *y = g_parser.y;
-    if (z) *z = g_parser.z;
-}
-
-// Handle G-code word parsing (standalone function)
-// Returns true if word found and value parsed
-bool gcode_parser_parse_word(const char* word, float* value) {
-    if (!word || !value) return false;
-
-    // Skip leading spaces
-    const char* p = word;
-    while (*p && (*p == ' ' || *p == '\t')) p++;
-
-    if (!*p) return false;
-
-    // Get the letter
-    char letter = toupper(*p);
-    if (letter < 'A' || letter > 'Z') return false;
-    p++;
-
-    // Get the value (number after letter)
-    char val_buf[32] = {0};
-    int vi = 0;
-
-    // Handle negative sign
-    bool negative = false;
-    if (*p == '-') {
-        negative = true;
-        p++;
-    }
-
-    // Collect digits and decimal point
-    while (*p && (*p >= '0' && *p <= '9' || *p == '.')) {
-        if (vi < 31) {
-            val_buf[vi++] = *p;
-        }
-        p++;
-    }
-    val_buf[vi] = '\0';
-
-    if (vi > 0) {
-        *value = (float)atof(val_buf);
-        if (negative) *value = -*value;
-        return true;
-    }
-    return false;
-}
-
-// G-code handlers
-
-bool gcode_handle_g00(GcodeCommand cmd) {
-    // Rapid positioning - move to position quickly
-    float target_x = cmd.x;
-    float target_y = cmd.y;
-    float target_z = cmd.z;
-
-    // Use absolute or incremental based on modal
-    if (!g_parser.absolute) {
-        target_x = g_parser.x + target_x;
-        target_y = g_parser.y + target_y;
-        target_z = g_parser.z + target_z;
-    }
-
-    // Convert inches to mm if needed
-    if (g_parser.inches) {
-        target_x *= 25.4;
-        target_y *= 25.4;
-        target_z *= 25.4;
-    }
-
-    // Clamp to travel limits
-    if (target_x < 0) target_x = 0;
-    if (target_x > cnf.x_max_travel) target_x = cnf.x_max_travel;
-    if (target_y < 0) target_y = 0;
-    if (target_y > cnf.y_max_travel) target_y = cnf.y_max_travel;
-    if (target_z < 0) target_z = 0;
-    if (target_z > cnf.z_max_travel) target_z = cnf.z_max_travel;
-
-    // Movimiento lineal coordinado de los 3 ejes (rapido).
-    CncPosition pos = stepper_get_position();
-    stepper_move_linear_mm(target_x - pos.x, target_y - pos.y, target_z - pos.z, DEFAULT_TRAVERSE);
-
-    // Update position (real, desde el stepper)
-    pos = stepper_get_position();
-    g_parser.x = pos.x;
-    g_parser.y = pos.y;
-    g_parser.z = pos.z;
-
-    printf("G00: Move to X=%.3f Y=%.3f Z=%.3f (mm)\n", target_x, target_y, target_z);
-    return true;
-}
-
-bool gcode_handle_g01(GcodeCommand cmd) {
-    // Linear interpolation - controlled move
-    float target_x = cmd.x;
-    float target_y = cmd.y;
-    float target_z = cmd.z;
-    float feed_rate = cmd.f;
-
-    // Use feed rate if specified and valid, otherwise use default
-    if (feed_rate <= 0) {
-        feed_rate = (cnf.default_feed > 0.0f) ? cnf.default_feed : DEFAULT_FEED_RATE;
-    }
-
-    // Use absolute or incremental based on modal
-    if (!g_parser.absolute) {
-        target_x = g_parser.x + target_x;
-        target_y = g_parser.y + target_y;
-        target_z = g_parser.z + target_z;
-    }
-
-    // Convert inches to mm if needed
-    if (g_parser.inches) {
-        target_x *= 25.4;
-        target_y *= 25.4;
-        target_z *= 25.4;
-    }
-
-    // Clamp to travel limits
-    if (target_x < 0) target_x = 0;
-    if (target_x > cnf.x_max_travel) target_x = cnf.x_max_travel;
-    if (target_y < 0) target_y = 0;
-    if (target_y > cnf.y_max_travel) target_y = cnf.y_max_travel;
-    if (target_z < 0) target_z = 0;
-    if (target_z > cnf.z_max_travel) target_z = cnf.z_max_travel;
-
-    // Movimiento lineal coordinado con avance F.
-    CncPosition pos = stepper_get_position();
-    stepper_move_linear_mm(target_x - pos.x, target_y - pos.y, target_z - pos.z, feed_rate);
-
-    // Update position (real, desde el stepper)
-    pos = stepper_get_position();
-    g_parser.x = pos.x;
-    g_parser.y = pos.y;
-    g_parser.z = pos.z;
-
-    printf("G01: Move to X=%.3f Y=%.3f Z=%.3f F=%.1f mm/min\n",
-           target_x, target_y, target_z, feed_rate);
-    return true;
-}
-
-bool gcode_handle_g28(GcodeCommand cmd) {
-    // Return to home position - go to limit switches
-    printf("G28: Returning to home position\n");
-
-    // Move X to min limit position
-    stepper_move_x_mm(0);
-    // Move Y to min limit position
-    stepper_move_y_mm(0);
-    // Move Z to safe position (max travel)
-    stepper_move_z_mm(cnf.z_max_travel);
-
-    g_parser.x = 0;
-    g_parser.y = 0;
-    g_parser.z = cnf.z_max_travel;
-
-    return true;
-}
-
-bool gcode_handle_g4(GcodeCommand cmd) {
-    // Dwell - pause for specified time
-    float dwell_time = cmd.p;  // G4 uses P word for dwell in milliseconds
-    if (dwell_time <= 0) dwell_time = 0.0;  // Default 0 if not specified
-
-    printf("G4: Dwell %.1f ms\n", dwell_time);
-
-    // Use precision delay
-    gpio_hal_delay_ms((uint64_t)dwell_time);
-
-    return true;
-}
-
-bool gcode_handle_g20(GcodeCommand cmd) {
-    // Set inches mode
-    g_parser.inches = true;
-    printf("G20: Inches mode\n");
-    return true;
-}
-
-bool gcode_handle_g21(GcodeCommand cmd) {
-    // Set millimeters mode
-    g_parser.inches = false;
-    printf("G21: Millimeters mode\n");
-    return true;
-}
-
-bool gcode_handle_g40(GcodeCommand cmd) {
-    // Tool nose radius compensation off
-    printf("G40: Tool radius compensation off\n");
-    return true;
-}
-
-bool gcode_handle_g41(GcodeCommand cmd) {
-    // Tool nose radius compensation on (left side of tool path)
-    float compensation_val = cmd.x;  // Use X word for offset value
-    printf("G41: Tool radius compensation on (left), offset %.3f\n", compensation_val);
-    return true;
-}
-
-bool gcode_handle_g42(GcodeCommand cmd) {
-    // Tool nose radius compensation on (right side of tool path)
-    float compensation_val = cmd.x;  // Use X word for offset value
-    printf("G42: Tool radius compensation on (right), offset %.3f\n", compensation_val);
-    return true;
-}
-
-bool gcode_handle_g43(GcodeCommand cmd) {
-    // Tool length compensation on
-    float tool_offset = cmd.z;  // Use Z word for tool length offset
-    printf("G43: Tool length compensation on, offset %.3f\n", tool_offset);
-    return true;
-}
-
-bool gcode_handle_g49(GcodeCommand cmd) {
-    // Tool length compensation off
-    printf("G49: Tool length compensation off\n");
-    return true;
-}
-
-bool gcode_handle_g53(GcodeCommand cmd) {
-    // Machine coordinate system (select)
-    printf("G53: Machine coordinate system selected\n");
-    return true;
-}
-
-bool gcode_handle_g54(GcodeCommand cmd) {
-    // Work coordinate system 1
-    printf("G54: Work coordinate system 1 selected\n");
-    // Set parser position to origin of this WCS
-    g_parser.x = 0;
-    g_parser.y = 0;
-    g_parser.z = 0;
-    return true;
-}
-
-bool gcode_handle_g55(GcodeCommand cmd) {
-    // Work coordinate system 2
-    printf("G55: Work coordinate system 2 selected\n");
-    return true;
-}
-
-bool gcode_handle_g56(GcodeCommand cmd) {
-    // Work coordinate system 3
-    printf("G56: Work coordinate system 3 selected\n");
-    return true;
-}
-
-bool gcode_handle_g57(GcodeCommand cmd) {
-    // Work coordinate system 4
-    printf("G57: Work coordinate system 4 selected\n");
-    return true;
-}
-
-bool gcode_handle_g58(GcodeCommand cmd) {
-    // Work coordinate system 5
-    printf("G58: Work coordinate system 5 selected\n");
-    return true;
-}
-
-bool gcode_handle_g59(GcodeCommand cmd) {
-    // Work coordinate system 6
-    printf("G59: Work coordinate system 6 selected\n");
-    return true;
-}
-
-bool gcode_handle_g80(GcodeCommand cmd) {
-    // Cancel canned cycle
-    printf("G80: Canned cycle cancelled\n");
-    return true;
-}
-
-bool gcode_handle_g81(GcodeCommand cmd) {
-    // Drilling canned cycle ( Peck drilling )
-    float R = cmd.r;          // Retract plane position
-    float Z = cmd.z;          // Final drilling depth
-    float F = cmd.f;          // Feed rate for drilling
-
-    if (F <= 0) F = DEFAULT_FEED_RATE;
-
-    printf("G81: Drilling canned cycle Z=%.3f R=%.3f F=%.1f\n",
-           Z, R, F);
-
-    // Simple drilling cycle: Z move at feed rate
-    stepper_move_z_mm(R);     // Retract to R plane
-    stepper_move_z_mm(Z);     // Drill to depth
-    stepper_move_z_mm(R);     // Retract from hole
-
-    g_parser.z += Z;  // Update position (note: this is Z-down)
-    return true;
-}
-
-bool gcode_handle_g82(GcodeCommand cmd) {
-    // Peck drilling canned cycle
-    float R = cmd.r;          // Retract plane position
-    float Z = cmd.z;          // Final drilling depth
-    float F = cmd.f;          // Feed rate for drilling
-    float P = cmd.p;          // Dwell at bottom of hole (optional)
-
-    if (F <= 0) F = DEFAULT_FEED_RATE;
-
-    printf("G82: Peck drilling Z=%.3f R=%.3f F=%.1f dwell=%.1f\n",
-           Z, R, F, P > 0 ? P : 0.0);
-
-    // Peck drilling: repeat retract-feed cycles
-    // Simplified: just do a single move with dwell at bottom
-    stepper_move_z_mm(R);     // Retract to R plane
-    if (P > 0) {
-        gpio_hal_delay_ms((uint64_t)P);  // Dwell at bottom
-    }
-    stepper_move_z_mm(Z);     // Drill to depth (peck)
-    stepper_move_z_mm(R);     // Retract from hole
-
-    g_parser.z += Z;
-    return true;
-}
-
-bool gcode_handle_g83(GcodeCommand cmd) {
-    // Deep drilling canned cycle ( peck with withdrawal )
-    float R = cmd.r;          // Retract plane position
-    float Z = cmd.z;          // Final drilling depth
-    float F = cmd.f;          // Feed rate for drilling
-    float Q = cmd.q;          // Withdraw distance per peck
-
-    if (F <= 0) F = DEFAULT_FEED_RATE;
-
-    printf("G83: Deep drilling Z=%.3f R=%.3f F=%.1f withdrawal=%.3f\n",
-           Z, R, F, Q > 0 ? Q : 0.5);
-
-    // Deep drilling: cycle with repeated withdrawals
-    stepper_move_z_mm(R);     // Retract to R plane
-    stepper_move_z_mm(Z);     // Drill to full depth
-    stepper_move_z_mm(R);     // Retract from hole
-
-    g_parser.z += Z;
-    return true;
-}
-
-bool gcode_handle_g92(GcodeCommand cmd) {
-    // Set coordinate system - establish new zero position
-    // G92 X Y Z sets the current position to the given values
-    printf("G92: Set coordinate system X%.1f Y%.1f Z%.1f\n",
-           cmd.x, cmd.y, cmd.z);
-
-    // Set the parser position to the specified values
-    // This effectively shifts the coordinate system
-    g_parser.x = cmd.x;
-    g_parser.y = cmd.y;
-    g_parser.z = cmd.z;
-
-    return true;
-}
-
-bool gcode_handle_g92_1(GcodeCommand cmd) {
-    // Set coordinate system (newer version, same as G92)
-    return gcode_handle_g92(cmd);
-}
-
-bool gcode_handle_m00(GcodeCommand cmd) {
-    // Program stop - program stops and waits for restart
-    printf("M00: Program stop\n");
-    printf(" - Program paused. Press OK to continue.\n");
-    // In real implementation, wait for user input
-    return true;
-}
-
-bool gcode_handle_m01(GcodeCommand cmd) {
-    // Optional program stop - only stops if optional stop switch is on
-    // For now, behave like M00
-    printf("M01: Optional program stop\n");
-    return gcode_handle_m00(cmd);
-}
-
-bool gcode_handle_m03(GcodeCommand cmd) {
-    // Spindle on clockwise
-    float s_value = cmd.s;  // Spindle speed
-    if (s_value <= 0) s_value = 1000;  // Default speed
-
-    printf("M03: Spindle on CW S%.0f\n", s_value);
-    // TODO: Implement spindle GPIO control (output pin + PWM if available)
-    return true;
-}
-
-bool gcode_handle_m05(GcodeCommand cmd) {
-    // Spindle off
-    printf("M05: Spindle off\n");
-    // TODO: Implement spindle off GPIO control
-    return true;
-}
-
-bool gcode_handle_m30(GcodeCommand cmd) {
-    // Program end
-    printf("M30: Program end\n");
-    // Reset position
-    g_parser.x = 0;
-    g_parser.y = 0;
-    g_parser.z = 0;
-    // Close file if open
-    if (g_current_file) {
-        fclose(g_current_file);
-        g_current_file = nullptr;
-    }
-    return true;
-}
-
-bool gcode_handle_m0(GcodeCommand cmd) {
-    // Program stop (alias for M00)
-    return gcode_handle_m00(cmd);
-}
-
-bool gcode_handle_m1(GcodeCommand cmd) {
-    // Optional program stop (alias for M01)
-    return gcode_handle_m01(cmd);
-}
-
-bool gcode_handle_m3(GcodeCommand cmd) {
-    // Spindle on counter-clockwise
-    float s_value = cmd.s;  // Spindle speed
-    if (s_value <= 0) s_value = 1000;
-
-    printf("M03: Spindle on CCW S%.0f\n", s_value);
-    // TODO: Implement spindle CCW GPIO control
-    return true;
-}
-
-bool gcode_handle_m4(GcodeCommand cmd) {
-    // Spindle on counter-clockwise with flood coolant
-    float s_value = cmd.s;  // Spindle speed
-    if (s_value <= 0) s_value = 1000;
-
-    printf("M04: Spindle on CCW with flood S%.0f\n", s_value);
-    // TODO: Implement spindle CCW + flood coolant
-    return true;
-}
-
-bool gcode_handle_m5(GcodeCommand cmd) {
-    // Spindle stop (both rotation and coolant)
-    printf("M05: Spindle stop\n");
-    // TODO: Implement spindle stop + coolant off
-    return gcode_handle_m05(cmd);
-}
-
-bool gcode_handle_m6(GcodeCommand cmd) {
-    // Tool change
-    int tool_num = cmd.t;  // Tool number
-    if (tool_num <= 0) tool_num = 1;
-
-    printf("M6: Tool change T%d\n", tool_num);
-    // TODO: Implement tool change sequence
-    // Pause, show tool number on OLED, wait for user OK
-    return true;
-}
-
-bool gcode_handle_m7(GcodeCommand cmd) {
-    // Flood coolant on
-    printf("M7: Flood coolant on\n");
-    // TODO: Implement flood coolant GPIO control
-    return true;
-}
-
-bool gcode_handle_m8(GcodeCommand cmd) {
-    // Flood coolant on + spindle on CW
-    float s_value = cmd.s;  // Spindle speed
-    if (s_value <= 0) s_value = 1000;
-
-    printf("M8: Flood coolant on + spindle CW S%.0f\n", s_value);
-    // TODO: Implement flood coolant + spindle CW
-    return true;
-}
-
-bool gcode_handle_m9(GcodeCommand cmd) {
-    // Flood coolant off + spindle stop
-    printf("M9: Flood coolant off + spindle stop\n");
-    // TODO: Implement flood coolant off + spindle stop
-    return true;
-}
-
-bool gcode_handle_m10(GcodeCommand cmd) {
-    // Coolant on (mist or flood, depending on setup)
-    printf("M10: Coolant on\n");
-    // TODO: Implement coolant on GPIO control
-    return true;
-}
-
-bool gcode_handle_m11(GcodeCommand cmd) {
-    // Coolant off
-    printf("M11: Coolant off\n");
-    // TODO: Implement coolant off GPIO control
-    return true;
-}
-
-bool gcode_handle_m18(GcodeCommand cmd) {
-    // Disable steppers
-    stepper_set_enable(false);
-    printf("M18: Steppers disabled\n");
-    return true;
-}
-
-bool gcode_handle_m7_off(GcodeCommand cmd) {
-    // Flood coolant off
-    printf("M7 off\n");
-    return true;
-}
-
-bool gcode_handle_m9_off(GcodeCommand cmd) {
-    // Flood coolant off + spindle stop
-    printf("M9 off\n");
-    return true;
-}
-
-bool gcode_handle_m42(GcodeCommand cmd) {
-    // General purpose M-code
-    printf("M42: General purpose M%d\n", cmd.m_code);
-    // Can be used for custom GPIO control
-    return true;
-}
-
-// Report current position to OLED/console
-void gcode_parser_report_position(void) {
-    printf("Current position: X=%.3f Y=%.3f Z=%.3f (mm)\n",
-           g_parser.x, g_parser.y, g_parser.z);
-}
-
-// Get parser state
-GcodeParserState gcode_parser_get_state(void) {
-    return g_parser;
+    if (!completed && !stopped && !ferror(f)) completed = true;
+
+    fclose(f);
+    gcode_parser_shutdown();
+    gcode_sync_position();
+    if (completed) printf("Fin del archivo: %s\n", filename);
+    else if (stopped) printf("Ejecucion detenida en la linea %d\n", g_line);
+    else printf("Archivo con errores en la linea %d\n", g_line);
+    return completed;
 }

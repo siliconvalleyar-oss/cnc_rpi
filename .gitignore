@@ -38,3 +38,6 @@ tmp/
 
 tmp2/
 
+
+# Cuentas de trabajo persistentes (G54..G59)
+wcs.conf

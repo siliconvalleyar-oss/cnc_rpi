@@ -30,10 +30,10 @@ typedef struct {
     bool z_busy;
 } CncStepperState;
 
-// Stepper motor initialization using BCM2835
+// Stepper motor initialization (GPIO via gpio_hal)
 void stepper_init(void);
 
-// Set step and direction for an axis
+// Set step and direction levels directly for an axis
 void stepper_set_axis(int axis, bool step_level, bool dir_level);
 void stepper_step_x(void);
 void stepper_step_y(void);
@@ -50,11 +50,21 @@ void stepper_relative_y_mm(float mm);
 void stepper_relative_z_mm(float mm);
 
 // Movimiento lineal coordinado (deltas en mm) a un avance dado (mm/min).
-// Genera los pulsos STEP reales, respeta limites de recorrido y actualiza la posicion.
-void stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
+// Genera los pulsos STEP reales, respeta limites de recorrido y se detiene si
+// se activa un final de carrera en la direccion de movimiento.
+// Devuelve true si el movimiento termino completo, false si lo detuvo un limite.
+bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
 
-// Movimiento relativo de un eje SIN limites de software (para homing/jog interno).
+// Movimiento relativo de un eje SIN limites de software NI parada por limite
+// (para homing/jog interno).
 void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min);
+
+// Sonda: true si la entrada de sonda (probe_pin) esta activa.
+bool stepper_probe_triggered(void);
+
+// Movimiento lineal de sonda: avanza hasta que la sonda se activa o termina.
+// Devuelve 1 = sonda tocada, 0 = termino sin tocar, -1 = detenido por limite.
+int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min);
 
 // Fija la posicion actual (pasos y mm) sin mover motores.
 void stepper_set_position(float x, float y, float z);
@@ -71,7 +81,7 @@ void stepper_set_enable(bool enabled);
 // Set speed (mm/min) for axis
 void stepper_set_speed_mm_min(float speed_x, float speed_y, float speed_z);
 
-// Avance por defecto y override (50..150 %)
+// Avance por defecto y override (10..200 %)
 void stepper_set_feed_rate(float mm_min);
 float stepper_get_feed_rate(void);
 void stepper_set_feed_override(int percent);
