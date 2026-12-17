@@ -7,11 +7,11 @@
 // Stepper motor drivers
 #define STEP_PIN_X    8   // GPIO8  - PUL+ X axis
 #define DIR_PIN_X     23  // GPIO23 - DIR+ X axis
-#define EN_PIN_X      17  // GPIO17 - EN+ X axis
+#define EN_PIN_X      22  // GPIO22 - EN+ X axis
 
 // Limit switches
-#define LIMIT_X_MIN   4   // GPIO4 - X init limit
-#define LIMIT_X_MAX   18  // GPIO18 - X end limit
+#define LIMIT_X_MIN   17  // GPIO17 - X init limit
+#define LIMIT_X_MAX   27  // GPIO27 - X end limit
 
 // Default Y axis pins
 #define STEP_PIN_Y    13  // GPIO13 - PUL+ Y axis
