@@ -2,7 +2,53 @@
 
 ## Conexiones GPIO
 
-### Eje (implementado)
+### Pines actuales del firmware (3 ejes)
+
+Esta es la configuracion vigente en `include/config.h`. Salvo la OLED, el
+numero es el GPIO BCM (no el numero de pin fisico).
+
+| Eje / funcion | Senal | GPIO |
+|---------------|-------|------|
+| X | STEP (PUL) | 8 |
+| X | DIR | 25 |
+| X | EN | 22 |
+| X | Final MIN | 4 |
+| X | Final MAX | 27 |
+| Y | STEP (PUL) | 13 |
+| Y | DIR | 6 |
+| Y | EN | 5 |
+| Y | Final MIN | 23 |
+| Y | Final MAX | 24 |
+| Z | STEP (PUL) | 21 |
+| Z | DIR | 26 |
+| Z | EN | 19 |
+| Z | Final MIN | 16 |
+| Z | Final MAX | 20 |
+| Husillo (rele) | salida | 14 |
+| Refrigerante (rele) | salida | 15 |
+| Beep del menu | salida | 0 |
+| OLED SSD1306 | SDA | 2 |
+| OLED SSD1306 | SCL | 3 |
+| Sonda | entrada | configurable (`probe_pin` en `cnc.conf`, por defecto deshabilitada) |
+
+Polaridades y sentido (en `cnc.conf`, con sus valores por defecto):
+
+| Parametro | Valor por defecto | Significado |
+|-----------|-------------------|-------------|
+| `*_en_level` | 0 | LOW habilita el TB6600 (activo en bajo) |
+| `*_invert_dir` | 0 | 1 invierte el sentido del motor |
+| `*_home_dir` | X/Y = -1, Z = +1 | Direccion de homing (X/Y hacia MIN, Z hacia MAX) |
+| `limit_active_low` | 0 | Finales NC: sin pulsar leen LOW, pulsados leen HIGH |
+| `*_min_active_low` / `*_max_active_low` | -1 | -1 hereda `limit_active_low` |
+| `spindle_level` / `coolant_level` | 1 | Nivel que enciende la salida (activo en alto) |
+| `beep_level` | 1 | Nivel que activa el beep (activo en alto) |
+
+El paso a paso usa 200 pasos/vuelta con microstepping 1/16 (3200 pasos/vuelta).
+X e Y usan correa GT2 con polea de 20 dientes: 80 pasos/mm. Z usa husillo de
+8 mm por vuelta: 400 pasos/mm. Se pueden ajustar en `cnc.conf`
+(`x_steps_per_mm`, `y_steps_per_mm`, `z_steps_per_mm`).
+
+### Eje unico (pruebas anteriores, legado)
 
 | Señal | GPIO BCM | Lógica |
 |-------|----------|--------|
