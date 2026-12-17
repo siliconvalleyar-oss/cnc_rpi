@@ -73,7 +73,7 @@ Device_t::Device_t()
       limitMinPin_(LIMIT_MIN_PIN),
       limitMaxPin_(LIMIT_MAX_PIN),
       presented_(false),        // Presentación no mostrada aún
-      limit_type_(0),           // 0=Normal Abierto (NO) por defecto
+      limit_type_(1),           // 1=Normal Cerrado (NC) por defecto
       step_delay_(500),         // Delay entre pasos por defecto (500µs)
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
