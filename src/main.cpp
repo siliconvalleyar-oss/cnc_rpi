@@ -48,6 +48,7 @@ static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
 // mientras los motores se mueven (menu o ejecucion de G-code bloquean el hilo principal).
 static pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool g_display_running = false;
+static volatile bool g_display_available = false;
 static pthread_t g_display_thread;
 static void app_refresh_display_unlocked(void);
 
@@ -86,6 +87,7 @@ static void app_init_hardware(void) {
     printf("Initializing OLED display...\n");
     oled = OledDriver();  // Default constructor
     if (oled.init()) {
+        g_display_available = true;
         printf("OLED display initialized\n");
         oled.clear();
         oled.print("CNC Controller", 0, 0);
@@ -93,8 +95,8 @@ static void app_init_hardware(void) {
         oled.update();
         gpio_hal_delay_ms(1000);
     } else {
-        printf("Warning: OLED display initialization failed\n");
-        // Continue without OLED, errors will print to console
+        g_display_available = false;
+        printf("Warning: OLED display not detected, continuing in console-only mode\n");
     }
 
     // Initialize stepper motors
@@ -127,6 +129,7 @@ static void app_init_hardware(void) {
 // Refresca el OLED con la posicion actual de los 3 ejes.
 // Se usa desde main, el menu de consola y el hilo de pantalla.
 static void app_refresh_display_unlocked(void) {
+    if (!g_display_available) return;
     CncPosition p = stepper_get_position();
     float mp[3] = { p.x, p.y, p.z };
     float wp[3];
@@ -173,6 +176,7 @@ static void* display_thread_fn(void* arg) {
 }
 
 static void app_display_thread_start(void) {
+    if (!g_display_available) return;
     g_display_running = true;
     if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
         g_display_running = false;
@@ -204,12 +208,14 @@ static void app_auto_home_start(void) {
 
     printf("Auto-homing axes on startup...\n");
 
-    // Show homing status on OLED
-    pthread_mutex_lock(&g_oled_mutex);
-    oled.clear();
-    oled.print("Auto-homing...", 0, 20);
-    oled.update();
-    pthread_mutex_unlock(&g_oled_mutex);
+    // Show homing status on OLED (solo si hay display)
+    if (g_display_available) {
+        pthread_mutex_lock(&g_oled_mutex);
+        oled.clear();
+        oled.print("Auto-homing...", 0, 20);
+        oled.update();
+        pthread_mutex_unlock(&g_oled_mutex);
+    }
 
     // Homing de los ejes (Z, X, Y segun cnc_limits)
     limits_home_all();
@@ -281,8 +287,8 @@ int main(int argc, char* argv[]) {
     // Initialize all hardware subsystems
     app_init_hardware();
 
-    // Show startup screen
-    app_show_startup_screen();
+    // Show startup screen (solo si hay display)
+    if (g_display_available) app_show_startup_screen();
 
     // Refresco periodico del OLED mientras la app esta activa
     app_display_thread_start();
