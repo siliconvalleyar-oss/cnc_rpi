@@ -94,7 +94,7 @@ Device_t::Device_t()
       beepPin_(BEEP_PIN),
       beepEnabled_(false),
       presented_(false),
-      limit_type_(0),           // 0=Normal Abierto (NO) por defecto
+      limit_type_(1),           // 0=Normal Abierto (NO) por defecto
       step_delay_(500),         // Delay entre pasos por defecto (500µs)
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
@@ -233,14 +233,14 @@ bool Device_t::readLimit(char axis) {
     switch (axis) {
         case 'x':
             // Si el límite está activado (LOW con pull-up), leemos inverso
-            limitEstado = !bcm2835_gpio_lev(limitX_pins.init);
+            if (limit_type_ == 0) { limitEstado = !bcm2835_gpio_lev(limitX_pins.init); } else { limitEstado = bcm2835_gpio_lev(limitX_pins.init); };
             // También podríamos verificar el límite final aquí si es necesario
             break;
         case 'y':
-            limitEstado = !bcm2835_gpio_lev(limitY_pins.init);
+            if (limit_type_ == 0) { limitEstado = !bcm2835_gpio_lev(limitY_pins.init); } else { limitEstado = bcm2835_gpio_lev(limitY_pins.init); };
             break;
         case 'z':
-            limitEstado = !bcm2835_gpio_lev(limitZ_pins.init);
+            if (limit_type_ == 0) { limitEstado = !bcm2835_gpio_lev(limitZ_pins.init); } else { limitEstado = bcm2835_gpio_lev(limitZ_pins.init); };
             break;
         default:
             printf("Error: Eje '%c' no válido. Use x, y o z.\n", axis);
