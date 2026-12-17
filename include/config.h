@@ -110,7 +110,7 @@ typedef struct {
     bool require_homing;      // exigir HOME antes de ejecutar archivos
     bool auto_home_on_start;  // homing automatico al arrancar
     bool zero_after_home;     // fijar origen de trabajo tras el homing
-    bool limit_active_low;    // true: switch a GND con pull-up (activo en bajo)
+    bool limit_active_low;    // true: NO (activo en bajo); false: NC (activo en alto)
     // Polaridad por final de carrera: 1 = NO (activo en bajo),
     // 0 = NC (activo en alto), -1 = usar limit_active_low
     int  x_min_active_low;

@@ -50,3 +50,13 @@ void beep_error(void) {
 }
 
 void beep_exit(void) { beep_tone(180); }
+
+// Melodia de arranque: secuencia de tonos con pausas (buzzer activo).
+void beep_startup(void) {
+    static const int notes[] = { 120, 120, 120, 200, 120, 300 };
+    static const int gaps[]  = { 70, 70, 70, 90, 70, 0 };
+    for (size_t i = 0; i < sizeof(notes) / sizeof(notes[0]); i++) {
+        beep_tone(notes[i]);
+        if (gaps[i] > 0) gpio_hal_delay_ms((uint64_t)gaps[i]);
+    }
+}

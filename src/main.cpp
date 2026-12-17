@@ -107,6 +107,7 @@ static void app_init_hardware(void) {
 
     // Beep/buzzer de avisos del menu
     beep_init();
+    beep_startup();
 
     // Initialize limit switches
     printf("Initializing limit switches...\n");

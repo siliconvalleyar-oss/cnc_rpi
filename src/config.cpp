@@ -24,7 +24,7 @@ void config_set_defaults(CncConfig* c) {
     c->require_homing = false;
     c->auto_home_on_start = true;
     c->zero_after_home = true;
-    c->limit_active_low = true;
+    c->limit_active_low = false;   // NC (normalmente cerrado): pulsado lee HIGH
     // -1 = heredar limit_active_low; 1 = NO (activo en bajo), 0 = NC (activo en alto)
     c->x_min_active_low = -1;
     c->x_max_active_low = -1;
