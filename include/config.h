@@ -111,6 +111,14 @@ typedef struct {
     bool auto_home_on_start;  // homing automatico al arrancar
     bool zero_after_home;     // fijar origen de trabajo tras el homing
     bool limit_active_low;    // true: switch a GND con pull-up (activo en bajo)
+    // Polaridad por final de carrera: 1 = NO (activo en bajo),
+    // 0 = NC (activo en alto), -1 = usar limit_active_low
+    int  x_min_active_low;
+    int  x_max_active_low;
+    int  y_min_active_low;
+    int  y_max_active_low;
+    int  z_min_active_low;
+    int  z_max_active_low;
 
     // Polaridad / sentido por eje (0=X, 1=Y, 2=Z)
     bool x_invert_dir;

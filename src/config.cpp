@@ -25,6 +25,13 @@ void config_set_defaults(CncConfig* c) {
     c->auto_home_on_start = true;
     c->zero_after_home = true;
     c->limit_active_low = true;
+    // -1 = heredar limit_active_low; 1 = NO (activo en bajo), 0 = NC (activo en alto)
+    c->x_min_active_low = -1;
+    c->x_max_active_low = -1;
+    c->y_min_active_low = -1;
+    c->y_max_active_low = -1;
+    c->z_min_active_low = -1;
+    c->z_max_active_low = -1;
 
     c->x_invert_dir = false;
     c->y_invert_dir = false;
@@ -107,6 +114,12 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_B("auto_home_on_start", auto_home_on_start);
     ADD_B("zero_after_home", zero_after_home);
     ADD_B("limit_active_low", limit_active_low);
+    ADD_I("x_min_active_low", x_min_active_low);
+    ADD_I("x_max_active_low", x_max_active_low);
+    ADD_I("y_min_active_low", y_min_active_low);
+    ADD_I("y_max_active_low", y_max_active_low);
+    ADD_I("z_min_active_low", z_min_active_low);
+    ADD_I("z_max_active_low", z_max_active_low);
     ADD_B("x_invert_dir", x_invert_dir);
     ADD_B("y_invert_dir", y_invert_dir);
     ADD_B("z_invert_dir", z_invert_dir);

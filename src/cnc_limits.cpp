@@ -23,6 +23,11 @@ static HomingParams g_homing_defaults[3] = {
     {200.0f, 50.0f, 10.0f, true, true}
 };
 
+static bool limit_polarity(int override_val, bool global_active_low) {
+    if (override_val < 0) return global_active_low;
+    return override_val != 0;
+}
+
 // Configure limit switches for an axis
 void limits_init(void) {
     const bool active_low = cnf.limit_active_low;
@@ -30,20 +35,20 @@ void limits_init(void) {
     // Initialize X axis limits (from config.h defaults)
     g_limits[0].gpio_min = LIMIT_X_MIN;   // GPIO4
     g_limits[0].gpio_max = LIMIT_X_MAX;   // GPIO18
-    g_limits[0].min_active_low = active_low;
-    g_limits[0].max_active_low = active_low;
+    g_limits[0].min_active_low = limit_polarity(cnf.x_min_active_low, active_low);
+    g_limits[0].max_active_low = limit_polarity(cnf.x_max_active_low, active_low);
 
     // Initialize Y axis limits (from config.h defaults)
     g_limits[1].gpio_min = LIMIT_Y_MIN;   // GPIO23
     g_limits[1].gpio_max = LIMIT_Y_MAX;   // GPIO24
-    g_limits[1].min_active_low = active_low;
-    g_limits[1].max_active_low = active_low;
+    g_limits[1].min_active_low = limit_polarity(cnf.y_min_active_low, active_low);
+    g_limits[1].max_active_low = limit_polarity(cnf.y_max_active_low, active_low);
 
     // Initialize Z axis limits (from config.h defaults)
     g_limits[2].gpio_min = LIMIT_Z_MIN;  // Z min: GPIO16
     g_limits[2].gpio_max = LIMIT_Z_MAX;  // Z max: GPIO16
-    g_limits[2].min_active_low = active_low;
-    g_limits[2].max_active_low = active_low;
+    g_limits[2].min_active_low = limit_polarity(cnf.z_min_active_low, active_low);
+    g_limits[2].max_active_low = limit_polarity(cnf.z_max_active_low, active_low);
 
     // Direccion y distancia de separacion (pull-off) configurables
     g_homing_defaults[0].use_min_limit = (cnf.x_home_dir < 0);
