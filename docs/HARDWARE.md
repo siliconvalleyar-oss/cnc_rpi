@@ -1,3 +1,44 @@
+gpio0 beep
+
+eje X
+gpio17 -> EN+_X
+gpio27 -> DIR+_X
+gpio22 -> PUL+_X
+
+eje Y
+gpio5 -> EN+_Y
+gpio6 -> DIR+_Y
+gpio13 -> PUL+_Y
+
+eje Z
+gpio19 -> EN+_Z
+gpio26 -> DIR+_Z
+gpio21 -> PUL+_Z
+
+
+limits X
+gpio4 init X
+gpio18 end X
+
+limits Y
+gpio23 init Y
+gpio24 end Y
+
+limits Z
+gpio16 init Z
+gpio20 end Z
+
+
+
+
+
+
+
+
+
+
+
+
 # Hardware - CNC Controller
 
 ## Conexiones GPIO

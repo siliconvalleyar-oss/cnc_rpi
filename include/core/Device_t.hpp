@@ -6,8 +6,18 @@
  * @details Define la clase Device::Device_t que encapsula el control del motor
  * paso a paso (usando bcm2835 para GPIO), la detección de límites y la pantalla
  * OLED. Permite mover el motor en ambos sentidos, detectar límites máximo/minimo
- * y mostrar el número de vueltas en el display. Incluye búsqueda inteligente de
- * límites con desaceleración suave y guardado de configuración en JSON.
+ * con búsqueda inteligente y mostrar el número de vueltas en el display. Incluye
+ * búsqueda inteligente de límites con desaceleración suave y guardado de
+ * configuración en JSON.
+ *
+ * Configuración de pines para Pick & Place 3 ejes:
+ * - Beep: GPIO12
+ * - Eje X: EN=GPIO17, DIR=GPIO27, PUL=GPIO22
+ * - Eje Y: EN=GPIO5, DIR=GPIO6, PUL=GPIO13
+ * - Eje Z: EN=GPIO19, DIR=GPIO26, PUL=GPIO21
+ * - Límites X: init=GPIO4, end=GPIO18
+ * - Límites Y: init=GPIO23, end=GPIO24
+ * - Límites Z: init=GPIO16, end=GPIO20
  *
  * @author Proyecto BASIC (Raspberry Pi)
  * @version 1.0.0
@@ -43,10 +53,18 @@ namespace Device {
  * @class Device_t
  * @brief Encapsula el control del motor paso a paso TB6600 y la pantalla OLED.
  *
- * @details La clase controla un motor paso a paso NEMA17 mediante un driver
+ * @details La clase controla motores paso a paso NEMA17 mediante un driver
  * TB6600 usando la librería bcm2835 para acceso a GPIO. El motor puede moverse
  * en ambos sentidos, detectar límites máximo/minimo con búsqueda inteligente,
  * reportar el número de vueltas realizadas y guardar la configuración en archivo JSON.
+ * Configuración de pines para Pick & Place 3 ejes:
+ * - Beep: GPIO12
+ * - Eje X: EN=GPIO17, DIR=GPIO27, PUL=GPIO22
+ * - Eje Y: EN=GPIO5, DIR=GPIO6, PUL=GPIO13
+ * - Eje Z: EN=GPIO19, DIR=GPIO26, PUL=GPIO21
+ * - Límites X: init=GPIO4, end=GPIO18
+ * - Límites Y: init=GPIO23, end=GPIO24
+ * - Límites Z: init=GPIO16, end=GPIO20
  * Características nuevas:
  * - Si el motor da más de 40 vueltas, retorna sin necesidad de encontrar el límite.
  * - Al encontrar el límite, vuelve atrás buscando de forma suave (10 pasos con
@@ -62,8 +80,26 @@ public:
     static constexpr int16_t OLED_HEIGHT = 64;
 
     /**
+     * @brief Estructura con la configuración de pines para un eje.
+     */
+    struct AxisPins {
+        int en;     // Enable pin
+        int dir;    // Direction pin
+        int pul;    // Step pin
+    };
+
+    /**
+     * @brief Estructura con la configuración de límites para un eje.
+     */
+    struct LimitPins {
+        int init;   // Interruptor de límite inicial
+        int end;    // Interruptor de límite final
+    };
+
+    /**
      * @brief Constructor de la clase.
      * @details Inicializa los pines GPIO para el control del motor y el display OLED.
+     * Configura los pines para 3 ejes (X, Y, Z) y beep.
      */
     Device_t();
 
@@ -82,17 +118,16 @@ public:
      * @param showVersion Si es true, solo muestra la versión y termina.
      * @return Código de salida (0 = éxito).
      *
-     * @details El método ejecuta la secuencia completa:
+     * @details El método ejecuta la secuencia completa para todos los ejes:
      *   1. Inicializa el motor y el display OLED.
-     *   2. Mueve el motor en un sentido hasta encontrar el límite (o si ya dio
-     *      más de 40 vueltas, salta la búsqueda de límite).
+     *   2. Mueve cada motor en un sentido hasta encontrar el límite.
      *   3. Cuenta las vueltas realizadas.
      *   4. Si encontró límite, hace una búsqueda suave de retroceso (10 pasos
      *      con velocidad decreciente) para detenerse suavemente.
-     *   5. Mueve el motor al lado opuesto.
+     *   5. Mueve los motores al lado opuesto.
      *   6. Guarda la configuración del motor en archivo JSON.
      *   7. Muestra el número total de vueltas y el recorrido en el display OLED.
-     *   8. Mantiene el motor detenido y la información en pantalla.
+     *   8. Mantiene los motores detenidos y la información en pantalla.
      */
     int run(bool showVersion = false);
 
@@ -106,7 +141,8 @@ public:
     int fillWhite();
 
     /**
-     * @brief Ejecuta una sola secuencia de movimiento del motor.
+     * @brief Ejecuta una sola secuencia de movimiento del motor para un eje.
+     * @param axis Eje: 'x', 'y', 'z'.
      * @param direction Dirección: true = un sentido, false = sentido inverso.
      * @param steps Número de pasos a mover.
      * @return Código de salida (0 = éxito, -1 = límite alcanzado).
@@ -114,19 +150,14 @@ public:
      * @details Mueve el motor un número determinado de pasos en la dirección
      * especificada, verificando los límites si es necesario.
      */
-    int moveMotor(bool direction, int steps);
+    int moveMotor(char axis, bool direction, int steps);
 
     /**
-     * @brief Lee el estado del interruptor de límite mínimo.
-     * @return true si se alcanzó el límite mínimo, false en caso contrario.
+     * @brief Lee el estado del interruptor de límite para un eje.
+     * @param axis Eje: 'x', 'y', 'z'.
+     * @return true si se alcanzó el límite, false en caso contrario.
      */
-    bool readLimitMin();
-
-    /**
-     * @brief Lee el estado del interruptor de límite máximo.
-     * @return true si se alcanzó el límite máximo, false en caso contrario.
-     */
-    bool readLimitMax();
+    bool readLimit(char axis);
 
     /**
      * @brief Devuelve la versión de la aplicación compilada.
@@ -135,16 +166,18 @@ public:
     std::string version() const;
 
     /**
-     * @brief Enciende el motor paso a paso.
+     * @brief Enciende el motor paso a paso para un eje.
+     * @param axis Eje: 'x', 'y', 'z'.
      * @details Habilita el driver del motor (ENA pin activo-alto).
      */
-    void enableMotor();
+    void enableMotor(char axis);
 
     /**
-     * @brief Apaga el motor paso a paso.
+     * @brief Apaga el motor paso a paso para un eje.
+     * @param axis Eje: 'x', 'y', 'z'.
      * @details Deshabilita el driver del motor para consumir menos energía.
      */
-    void disableMotor();
+    void disableMotor(char axis);
 
     /**
      * @brief Guarda la configuración del motor en un archivo JSON.
@@ -176,8 +209,9 @@ private:
      * @param steps Steps taken.
      * @param dir Direction (true/false).
      * @param totalSteps Total steps in full round-trip.
+     * @param axis Eje: 'x', 'y', 'z'.
      */
-    void drawMotorInfo(int steps, bool dir, int totalSteps);
+    void drawMotorInfo(int steps, bool dir, int totalSteps, char axis);
 
     /** @brief Instancia de la pantalla OLED (memoria gestionada automáticamente). */
     std::unique_ptr<SSD1306> oled_;
@@ -200,41 +234,80 @@ private:
 /** @brief Contador de pasos realizados en la secuencia actual. */
     int stepsTaken_;
 
-    /** @brief Bandera de dirección: true = un sentido, false = inverso. */
+/** @brief Bandera de dirección: true = un sentido, false = inverso. */
     bool direction_;
 
-    /** @brief Contador total de vueltas completas (ida y vuelta). */
+/** @brief Contador total de vueltas completas (ida y vuelta). */
     int totalRevolutions_;
 
-    /** @brief Bandera si ya se encontró el límite mínimo. */
+/** @brief Bandera si ya se encontró el límite mínimo. */
     bool foundMinLimit_;
 
-    /** @brief Bandera si ya se encontró el límite máximo. */
+/** @brief Bandera si ya se encontró el límite máximo. */
     bool foundMaxLimit_;
 
-    /** @brief Bandera si se excedieron 40 vueltas sin encontrar límite. */
+/** @brief Bandera si se excedieron 40 vueltas sin encontrar límite. */
     bool exceeded40Revs_;
 
-    /** @brief Pulsos por revolución (configurable). */
+/** @brief Pulsos por revolución (configurable). */
     int pulsesPerRev_;
 
-    /** @brief Microstepping configurado (1, 2, 4, 8, etc.). */
+/** @brief Microstepping configurado (1, 2, 4, 8, etc.). */
     int microsteps_;
 
-    /** @brief Milímetros por revolución (8 para tornillo de 8mm, 40 para correa GT2 con polea de 20 dientes). */
+/** @brief Milímetros por revolución (8 para tornillo de 8mm, 40 para correa GT2 con polea de 20 dientes). */
     int mm_per_rev_;
 
-    /** @brief Pasos por milímetro (calculado automáticamente o configurado). */
+/** @brief Pasos por milímetro (calculado automáticamente o configurado). */
     int steps_per_mm_;
 
-    /** @brief Pines GPIO configurados. */
-    int stepPin_;
-    int dirPin_;
-    int enaPin_;
-    int limitMinPin_;
-    int limitMaxPin_;
+/** @brief Pines GPIO del eje X. */
+    AxisPins axisX_pins;
+
+/** @brief Pines GPIO del eje Y. */
+    AxisPins axisY_pins;
+
+/** @brief Pines GPIO del eje Z. */
+    AxisPins axisZ_pins;
+
+/** @brief Pines de límite para el eje X. */
+    LimitPins limitX_pins;
+
+/** @brief Pines de límite para el eje Y. */
+    LimitPins limitY_pins;
+
+/** @brief Pines de límite para el eje Z. */
+    LimitPins limitZ_pins;
+
+/** @brief Pin de beep (GPIO12). */
+    int beepPin_;
+
+/** @brief Estado del beep. */
+    bool beepEnabled_ = false;
 };
 
-} // namespace Device
+/** @brief Definiciones de pines por defecto para Pick & Place 3 ejes. */
+#define STEP_PIN_X 22   // GPIO22 - Paso eje X
+#define DIR_PIN_X 27    // GPIO27 - Dirección eje X
+#define ENA_PIN_X 17    // GPIO17 - Enable eje X
+
+#define STEP_PIN_Y 13   // GPIO13 - Paso eje Y
+#define DIR_PIN_Y 6     // GPIO6 - Dirección eje Y
+#define ENA_PIN_Y 5     // GPIO5 - Enable eje Y
+
+#define STEP_PIN_Z 21   // GPIO21 - Paso eje Z
+#define DIR_PIN_Z 26    // GPIO26 - Dirección eje Z
+#define ENA_PIN_Z 19    // GPIO19 - Enable eje Z
+
+#define LIMIT_X_INIT 4  // GPIO4 - Límite inicial eje X
+#define LIMIT_X_END 18  // GPIO18 - Límite final eje X
+
+#define LIMIT_Y_INIT 23 // GPIO23 - Límite inicial eje Y
+#define LIMIT_Y_END 24  // GPIO24 - Límite final eje Y
+
+#define LIMIT_Z_INIT 16 // GPIO16 - Límite inicial eje Z
+#define LIMIT_Z_END 20  // GPIO20 - Límite final eje Z
+
+#define BEEP_PIN 12     // GPIO12 - Beep
 
 #endif // DEVICE_T_HPP

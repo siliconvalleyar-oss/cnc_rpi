@@ -18,6 +18,8 @@
  * la aplicación continúa solo por consola permitiendo controlar el
  * motor paso a paso mediante comandos de texto.
  *
+ * Sonido: agrega un beep en GPIO12 al presionar opciones del menú.
+ *
  * @author Proyecto BASIC (Raspberry Pi)
  * @version 1.0.0
  */
@@ -30,6 +32,33 @@
 #include <sys/stat.h>
 
 #include "Device_t.hpp"
+
+/**
+ * @brief Sonido de beep en GPIO12.
+ * @param duration Duración en milisegundos.
+ * Frecuencia básica generada por delayMicroseconds.
+ */
+void beep(int duration) {
+    // Asegurar que bcm2835 esté inicializado
+    static bool init = false;
+    if (!init) {
+        if (!bcm2835_init()) {
+            std::printf("Error: No se pudo inicializar bcm2835 para beep.\n");
+            return;
+        }
+        init = true;
+    }
+    // Configurar GPIO12 como salida
+    bcm2835_gpio_fsel(12, BCM2835_GPIO_FSEL_OUTP);
+    // Número de pulsos para el beep (aprox. 1kHz con nuestro delay)
+    int pulses = duration * 1000 / 200; // 200µs por ciclo = ~1kHz
+    for (int i = 0; i < pulses; i++) {
+        bcm2835_gpio_write(12, HIGH);
+        delayMicroseconds(100);
+        bcm2835_gpio_write(12, LOW);
+        delayMicroseconds(100);
+    }
+}
 
 /**
  * @brief Verifica si el hardware de Raspberry Pi está disponible.
@@ -65,12 +94,14 @@ int main(int argc, char* argv[]) {
     //   --release      : ejecuta secuencia de suelta pick & place.
     //   --home         : retorna al origen (límite mínimo).
     //   --config       : muestra la ruta de configuración del proyecto.
+    //   --beep         : reproduce un beep en GPIO12.
     bool showVersion = false;
     bool fillMode = false;
     bool gripperMode = false;
     bool releaseMode = false;
     bool homeMode = false;
     bool configMode = false;
+    bool beepMode = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
             showVersion = true;
@@ -84,6 +115,8 @@ int main(int argc, char* argv[]) {
             homeMode = true;
         } else if (std::strcmp(argv[i], "--config") == 0) {
             configMode = true;
+        } else if (std::strcmp(argv[i], "--beep") == 0) {
+            beepMode = true;
         }
     }
 
@@ -111,20 +144,18 @@ int main(int argc, char* argv[]) {
         device = std::make_unique<Device::Device_t>();
     }
 
-    // Si fillMode pero sin hardware, mostramos mensaje
-    if (fillMode) {
-        if (hardwareAvailable) {
-            return device->fillWhite();
-        }
-        std::printf("Modo fill requiere pantalla OLED conectada. Use --version.\n");
-        return 0;
-    }
-
     // Opciones dePick & Place
     if (configMode) {
         std::printf("Directorio raíz del proyecto: ");
         std::system("cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd");
         std::printf("\n");
+        return 0;
+    }
+
+    if (beepMode) {
+        std::printf("Reproduciendo beep en GPIO12...\n");
+        beep(500); // Beep de 500ms
+        std::printf("Beep completado.\n");
         return 0;
     }
 
@@ -141,6 +172,7 @@ int main(int argc, char* argv[]) {
             // Modo consola: simular agarre
             std::printf("Modo consola: secuencia de agarre simulada.\n");
             std::printf("Movería motor hacia posición de pickup (GPIO paso a paso).\n");
+            beep(200); // Beep de confirmación
         }
         return 0;
     }
@@ -158,6 +190,7 @@ int main(int argc, char* argv[]) {
             // Modo consola: simular suelta
             std::printf("Modo consola: secuencia de suelta simulada.\n");
             std::printf("Movería motor hacia posición de release (GPIO paso a paso).\n");
+            beep(200); // Beep de confirmación
         }
         return 0;
     }
@@ -174,6 +207,7 @@ int main(int argc, char* argv[]) {
         } else {
             // Modo consola: simplemente indicar que retornamos al origen
             std::printf("Modo consola: retornando al origen (límite mínimo detectado por software).\n");
+            beep(200); // Beep de confirmación
         }
         return 0;
     }
@@ -188,6 +222,7 @@ int main(int argc, char* argv[]) {
         } else {
             std::printf("Secuencia pick&place #%d (modo consola)...\n", sequenceCount + 1);
             std::printf("Motor paso a paso: girando un paso en el sentido actual...\n");
+            beep(100); // Beep breve en cada iteración de consola
         }
         std::printf("Esperando 10 segundos antes de la próxima secuencia...\n");
         delay(10000);

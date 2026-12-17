@@ -84,7 +84,7 @@ HOST_ARCH := $(shell uname -m)
 ifeq ($(filter x86_64 i686,$(HOST_ARCH)),)
   # Estamos en ARM (32 o 64): cruzamos al otro tamaño.
   ifeq ($(HOST_ARCH),aarch64)
-    CROSS_DETECT := arm-linux-gnueabihf
+    CROSS_DETECT := aarch64-linux-gnu
   else
     # armv7l / armhf → cruzar a 64 bits
     CROSS_DETECT := aarch64-linux-gnu
