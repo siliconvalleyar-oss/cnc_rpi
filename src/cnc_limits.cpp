@@ -70,10 +70,23 @@ void limits_init(void) {
     gpio_hal_set_input_pullup(g_limits[2].gpio_min);
     gpio_hal_set_input_pullup(g_limits[2].gpio_max);
 
-    printf("Limit switches initialized:\n");
-    printf("  X: MIN=GPIO%d, MAX=GPIO%d\n", g_limits[0].gpio_min, g_limits[0].gpio_max);
-    printf("  Y: MIN=GPIO%d, MAX=GPIO%d\n", g_limits[1].gpio_min, g_limits[1].gpio_max);
-    printf("  Z: MIN=GPIO%d, MAX=GPIO%d\n", g_limits[2].gpio_min, g_limits[2].gpio_max);
+    printf("Limit switches initialized (1=NO activo en bajo, 0=NC activo en alto):\n");
+    for (int a = 0; a < 3; a++) {
+        limits_read(a);
+        printf("  %c: MIN=GPIO%d raw=%d %s, MAX=GPIO%d raw=%d %s, active_low=%d/%d\n",
+               "XYZ"[a],
+               g_limits[a].gpio_min, gpio_hal_read_raw(g_limits[a].gpio_min),
+               g_limits[a].triggered_min ? "TRIG" : "ok",
+               g_limits[a].gpio_max, gpio_hal_read_raw(g_limits[a].gpio_max),
+               g_limits[a].triggered_max ? "TRIG" : "ok",
+               (int)g_limits[a].min_active_low, (int)g_limits[a].max_active_low);
+    }
+    for (int a = 0; a < 3; a++) {
+        if (g_limits[a].triggered_min || g_limits[a].triggered_max) {
+            printf("AVISO: final %c en TRIG en reposo. Con NC el pin debe leer 0 (cerrado a GND).\n"
+                   "       Ese sentido de movimiento quedara bloqueado.\n", "XYZ"[a]);
+        }
+    }
 }
 
 // Read limit switch state for an axis
