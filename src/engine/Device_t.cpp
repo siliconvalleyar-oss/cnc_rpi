@@ -77,7 +77,12 @@ Device_t::Device_t()
       step_delay_(500),         // Delay entre pasos por defecto (500µs)
       // Configuración de tornillo/correa
       mm_per_rev_(8),        // Por defecto: tornillo de 8mm
-      steps_per_mm_(1600)   // 12800 pasos / 8mm = 1600 pasos/mm
+      steps_per_mm_(1600),   // 12800 pasos / 8mm = 1600 pasos/mm
+      // Inicialización de posicionamiento G code
+      position_steps_{0, 0, 0},  // Posiciones actuales en pasos [X, Y, Z]
+      feed_rate_(0),            // Tasa de avance actual
+      active_m_code_(0),        // No hay M code activo
+      absolute_(true)          // G90: modo absoluto por defecto
 {
     // Inicializar la librería bcm2835
     if (!bcm2835_init()) {

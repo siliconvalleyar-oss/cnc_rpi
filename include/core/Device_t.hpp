@@ -40,6 +40,19 @@
 namespace Device {
 
 /**
+ * @enum Axis
+ * @brief Ejes disponibles para el control de motores paso a paso.
+ */
+enum Axis {
+    X,
+    Y,
+    Z
+};
+
+/**
+ * @class Device_t
+
+/**
  * @class Device_t
  * @brief Encapsula el control del motor paso a paso TB6600 y la pantalla OLED.
  *
@@ -252,6 +265,48 @@ private:
     int enaPin_;
     int limitMinPin_;
     int limitMaxPin_;
+
+    /** @brief Posición actual en pasos para cada eje [X, Y, Z]. */
+    int position_steps_[3];  // Index: 0=X, 1=Y, 2=Z
+
+    /** @brief Tasa de avance actual (mm/min) para movimientos G01 */
+    int feed_rate_;
+
+    /** @brief Código M activo actual (0 si ninguno) */
+    int active_m_code_;
+
+    /** @brief Modo de posición absoluto (G90) o incremental (G91) */
+    bool absolute_;
+
+    /**
+     * @brief Procesa un comando G code.
+     * @param command Comando G code completo (ej. "G0 X10 Y5 Z0 F500")
+     * @return true si fue procesado exitosamente.
+     */
+    bool processGCode(const std::string& command);
+
+    /**
+     * @brief Mueve un eje específico a una posición.
+     * @param axis Eje a mover (X, Y, Z)
+     * @param position Posición destino en pasos
+     * @param feed_rate Tasa de avance opcional (mm/min)
+     * @return true si el movimiento inició exitosamente.
+     */
+    bool moveAxisTo(Axis axis, int position, int feed_rate);
+
+    /**
+     * @brief Mueve todos los ejes a home (G28).
+     * @param feed_rate Tasa de avance para el retorno a home
+     * @return true si el movimiento a home inició exitosamente.
+     */
+    bool goHome(int feed_rate);
+
+    /**
+     * @brief Maneja comandos M code.
+     * @param code Número M code (M00, M03, M04, M05, M08, M09, etc.)
+     * @return true si fue procesado exitosamente.
+     */
+    bool handleMCode(int code);
 };
 
 } // namespace Device
