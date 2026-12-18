@@ -22,6 +22,7 @@
 //            G53 G54-59 G54.1 G80-83 G90 G91 G92 G92.1 G94 G98 G99
 //            (no-op: G40 G61 G64 G91.1)
 //            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M18 M30 M61 M84 M98 M99 M114
+//            Variables #n con expresiones y control O<num> IF/ELSE/ENDIF.
 // No soportado (se informa como error): G43/G43.2 (sin tabla de herramientas),
 //            G93/G95, G90.1.
 
@@ -62,6 +63,10 @@ long g_call_l = 1;
 
 constexpr int WCS_G54_1_COUNT = 21;    // G54.1 P0..P20
 constexpr int WCS_G54_1_BASE = 100;    // M.cs = 100 + P para G54.1
+
+// Variables #n (persisten durante la sesion).
+std::map<int, double> g_vars;
+std::string clean_line(const std::string& raw);
 
 // Progreso de ejecucion (leido por el hilo del OLED).
 volatile bool g_running = false;
@@ -225,6 +230,145 @@ void modal_reset(void) {
     M.cs = 54;
 }
 
+// ------------------------- expresiones y variables # ---------------------------
+struct ExprParser {
+    std::string s;
+    size_t p = 0;
+    std::string err;
+    bool ok = true;
+
+    explicit ExprParser(std::string in) {
+        for (char& c : in) s += (char)toupper((unsigned char)c);
+    }
+    void skip() { while (p < s.size() && isspace((unsigned char)s[p])) p++; }
+    bool word(const char* kw) {
+        skip();
+        size_t n = strlen(kw);
+        if (p + n <= s.size() && s.compare(p, n, kw) == 0) { p += n; return true; }
+        return false;
+    }
+    double fail(const char* msg) {
+        if (ok) { ok = false; err = msg; }
+        return 0.0;
+    }
+    double parse_or() {
+        double v = parse_and();
+        while (ok && word("OR")) {
+            double r = parse_and();
+            v = (v != 0.0 || r != 0.0) ? 1.0 : 0.0;
+        }
+        return v;
+    }
+    double parse_and() {
+        double v = parse_not();
+        while (ok && word("AND")) {
+            double r = parse_not();
+            v = (v != 0.0 && r != 0.0) ? 1.0 : 0.0;
+        }
+        return v;
+    }
+    double parse_not() {
+        if (word("NOT")) return parse_not() == 0.0 ? 1.0 : 0.0;
+        return parse_cmp();
+    }
+    double parse_cmp() {
+        double v = parse_add();
+        for (;;) {
+            skip();
+            if (word("EQ")) { double r = parse_add(); v = (v == r) ? 1.0 : 0.0; }
+            else if (word("NE")) { double r = parse_add(); v = (v != r) ? 1.0 : 0.0; }
+            else if (word("LT")) { double r = parse_add(); v = (v < r) ? 1.0 : 0.0; }
+            else if (word("LE")) { double r = parse_add(); v = (v <= r) ? 1.0 : 0.0; }
+            else if (word("GT")) { double r = parse_add(); v = (v > r) ? 1.0 : 0.0; }
+            else if (word("GE")) { double r = parse_add(); v = (v >= r) ? 1.0 : 0.0; }
+            else break;
+            if (!ok) break;
+        }
+        return v;
+    }
+    double parse_add() {
+        double v = parse_mul();
+        for (;;) {
+            skip();
+            if (p < s.size() && s[p] == '+') { p++; v += parse_mul(); }
+            else if (p < s.size() && s[p] == '-') { p++; v -= parse_mul(); }
+            else break;
+            if (!ok) break;
+        }
+        return v;
+    }
+    double parse_mul() {
+        double v = parse_unary();
+        for (;;) {
+            skip();
+            if (p < s.size() && s[p] == '*') { p++; v *= parse_unary(); }
+            else if (p < s.size() && s[p] == '/') {
+                p++;
+                double r = parse_unary();
+                if (r == 0.0) return fail("division por cero");
+                v /= r;
+            } else if (word("MOD")) {
+                double r = parse_unary();
+                if (r == 0.0) return fail("modulo por cero");
+                v = fmod(v, r);
+            } else break;
+            if (!ok) break;
+        }
+        return v;
+    }
+    double parse_unary() {
+        if (word("NOT")) return parse_unary() == 0.0 ? 1.0 : 0.0;
+        skip();
+        if (p < s.size() && s[p] == '+') { p++; return parse_unary(); }
+        if (p < s.size() && s[p] == '-') { p++; return -parse_unary(); }
+        return parse_primary();
+    }
+    double parse_primary() {
+        skip();
+        if (p >= s.size()) return fail("expresion incompleta");
+        char c = s[p];
+        if (c == '[') {
+            p++;
+            double v = parse_or();
+            skip();
+            if (!ok) return 0.0;
+            if (p >= s.size() || s[p] != ']') return fail("falta cerrar ]");
+            p++;
+            return v;
+        }
+        if (c == '#') {
+            p++;
+            size_t st = p;
+            while (p < s.size() && isdigit((unsigned char)s[p])) p++;
+            if (p == st) return fail("variable # sin numero");
+            int n = atoi(s.substr(st, p - st).c_str());
+            if (n == 0) return 0.0;
+            auto it = g_vars.find(n);
+            return it == g_vars.end() ? 0.0 : it->second;
+        }
+        if (isdigit((unsigned char)c) || c == '.') {
+            size_t st = p;
+            bool dot = false;
+            while (p < s.size() && (isdigit((unsigned char)s[p]) || (s[p] == '.' && !dot))) {
+                if (s[p] == '.') dot = true;
+                p++;
+            }
+            return strtod(s.substr(st, p - st).c_str(), NULL);
+        }
+        return fail("expresion invalida");
+    }
+};
+
+bool eval_expr(const std::string& in, double* out, std::string& err) {
+    ExprParser ep(in);
+    double v = ep.parse_or();
+    ep.skip();
+    if (ep.ok && ep.p < ep.s.size()) ep.fail("sobra texto en la expresion");
+    if (!ep.ok) { err = ep.err; return false; }
+    if (out) *out = v;
+    return true;
+}
+
 // ------------------------- tokenizador ---------------------------------------
 bool tokenize(const char* line, Words& w, std::string& err) {
     std::string s;
@@ -250,18 +394,39 @@ bool tokenize(const char* line, Words& w, std::string& err) {
         }
         size_t st = i;
         if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
-        size_t digits = 0;
-        while (i < s.size() && (isdigit((unsigned char)s[i]) || s[i] == '.')) {
-            if (s[i] != '.') digits++;
-            i++;
+        double v = 0.0;
+        if (i < s.size() && (s[i] == '#' || s[i] == '[')) {
+            if (s[i] == '#') {
+                i++;
+                while (i < s.size() && isdigit((unsigned char)s[i])) i++;
+            } else {
+                int depth = 0;
+                do {
+                    if (s[i] == '[') { depth++; i++; }
+                    else if (s[i] == ']') { depth--; i++; if (depth == 0) break; }
+                    else i++;
+                } while (i < s.size());
+                if (depth != 0) {
+                    err = "expresion sin cerrar ']'";
+                    return false;
+                }
+            }
+            std::string ex = s.substr(st, i - st);
+            if (!eval_expr(ex, &v, err)) return false;
+        } else {
+            size_t digits = 0;
+            while (i < s.size() && (isdigit((unsigned char)s[i]) || s[i] == '.')) {
+                if (s[i] != '.') digits++;
+                i++;
+            }
+            if (digits == 0) {
+                char b[48];
+                snprintf(b, sizeof b, "falta valor tras '%c'", L);
+                err = b;
+                return false;
+            }
+            v = strtod(s.substr(st, i - st).c_str(), NULL);
         }
-        if (digits == 0) {
-            char b[48];
-            snprintf(b, sizeof b, "falta valor tras '%c'", L);
-            err = b;
-            return false;
-        }
-        double v = strtod(s.substr(st, i - st).c_str(), NULL);
         if (L == 'N') continue;
         if (L == 'G') w.g.push_back((int)lround(v * 10.0));
         else if (L == 'M') w.m.push_back((int)lround(v));
@@ -811,6 +976,26 @@ LineResult exec_words(const Words& w) {
 }
 
 LineResult exec_text(const char* line) {
+    // Asignacion de variable: #n = <expresion>
+    std::string cl = clean_line(line);
+    if (!cl.empty() && cl[0] == '#') {
+        size_t eq = cl.find('=');
+        if (eq == std::string::npos) return fail("variable #: falta '=' en la asignacion");
+        std::string lhs = cl.substr(1, eq - 1);
+        if (lhs.empty()) return fail("variable # sin numero");
+        for (char c : lhs) {
+            if (!isdigit((unsigned char)c)) return fail("variable #%s invalida", lhs.c_str());
+        }
+        int n = atoi(lhs.c_str());
+        if (n <= 0) return fail("variable #%d invalida (use #1 o mayor)", n);
+        std::string rhs = cl.substr(eq + 1);
+        if (rhs.empty()) return fail("asignacion de #%d sin valor", n);
+        double v = 0.0;
+        std::string eerr;
+        if (!eval_expr(rhs, &v, eerr)) return fail("#%d: %s", n, eerr.c_str());
+        g_vars[n] = v;
+        return LR_OK;
+    }
     Words w;
     std::string err;
     if (!tokenize(line, w, err)) return fail("%s", err.c_str());
@@ -825,10 +1010,17 @@ LineResult exec_text(const char* line) {
 // ------------------------- subprogramas M98/M99 ------------------------------
 constexpr int MAX_SUB_DEPTH = 16;
 
+struct IfInfo {
+    int else_idx = -1;
+    int end_idx = -1;
+};
+
 struct FileRun {
     std::string path;
     std::vector<std::string> lines;
     std::map<int, std::pair<int, int>> subs;   // O<num> SUB -> [inicio, fin)
+    std::map<int, IfInfo> ifs;                 // linea IF -> info de ELSE/ENDIF
+    std::map<int, int> else_to_end;            // linea ELSE -> linea ENDIF
 };
 
 // Quita comentarios y espacios y pasa a mayusculas.
@@ -847,15 +1039,18 @@ std::string clean_line(const std::string& raw) {
     return s;
 }
 
-// Detecta una linea O<num> SUB / O<num> ENDSUB.
-bool parse_oword_line(const std::string& raw, int* num, std::string* kw) {
+// Detecta una linea O<num> <PALABRA>[<arg>] (SUB, ENDSUB, IF, ELSE, ENDIF).
+bool parse_oword_line(const std::string& raw, int* num, std::string* kw, std::string* arg) {
     std::string s = clean_line(raw);
     if (s.empty() || s[0] != 'O') return false;
     size_t i = 1;
     while (i < s.size() && isdigit((unsigned char)s[i])) i++;
     if (i == 1) return false;
     *num = atoi(s.substr(1, i - 1).c_str());
-    *kw = s.substr(i);
+    size_t ks = i;
+    while (i < s.size() && isalpha((unsigned char)s[i])) i++;
+    *kw = s.substr(ks, i - ks);
+    if (arg) *arg = s.substr(i);
     return true;
 }
 
@@ -870,13 +1065,14 @@ bool load_file_run(const char* filename, FileRun& fr) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         fr.lines.push_back(line);
     }
-    // Buscar definiciones O<num> SUB ... O<num> ENDSUB.
+    // Buscar definiciones O<num> SUB ... ENDSUB y O<num> IF/ELSE/ENDIF.
     bool open = false;
     int open_num = 0, open_line = 0;
+    std::vector<int> if_stack;
     for (size_t i = 0; i < fr.lines.size(); i++) {
         int num = 0;
-        std::string kw;
-        if (!parse_oword_line(fr.lines[i], &num, &kw)) continue;
+        std::string kw, arg;
+        if (!parse_oword_line(fr.lines[i], &num, &kw, &arg)) continue;
         if (kw == "SUB") {
             if (open) {
                 fail("O%d SUB dentro de O%d SUB (no se permite anidar)", num, open_num);
@@ -896,10 +1092,42 @@ bool load_file_run(const char* filename, FileRun& fr) {
             }
             fr.subs[num] = { open_line, (int)i };
             open = false;
+        } else if (kw == "IF") {
+            if (arg.empty()) {
+                fail("O%d IF sin condicion", num);
+                return false;
+            }
+            if_stack.push_back((int)i);
+            fr.ifs[(int)i] = IfInfo();
+        } else if (kw == "ELSE") {
+            if (if_stack.empty()) {
+                fail("O%d ELSE sin IF", num);
+                return false;
+            }
+            IfInfo& info = fr.ifs[if_stack.back()];
+            if (info.else_idx >= 0) {
+                fail("O%d ELSE duplicado", num);
+                return false;
+            }
+            info.else_idx = (int)i;
+        } else if (kw == "ENDIF") {
+            if (if_stack.empty()) {
+                fail("O%d ENDIF sin IF", num);
+                return false;
+            }
+            int ifi = if_stack.back();
+            if_stack.pop_back();
+            IfInfo& info = fr.ifs[ifi];
+            info.end_idx = (int)i;
+            if (info.else_idx >= 0) fr.else_to_end[info.else_idx] = (int)i;
         }
     }
     if (open) {
         fail("O%d SUB sin ENDSUB", open_num);
+        return false;
+    }
+    if (!if_stack.empty()) {
+        fail("IF sin ENDIF");
         return false;
     }
     return true;
@@ -944,8 +1172,8 @@ LineResult exec_range(FileRun& fr, int start, int end, int depth) {
         if ((g_line % 50) == 0) gcode_report_status();
         const std::string& raw = fr.lines[i];
         int onum = 0;
-        std::string okw;
-        if (parse_oword_line(raw, &onum, &okw)) {
+        std::string okw, oarg;
+        if (parse_oword_line(raw, &onum, &okw, &oarg)) {
             if (okw == "SUB") {
                 auto it = fr.subs.find(onum);
                 if (it == fr.subs.end()) return fail("O%d: falta ENDSUB", onum);
@@ -953,7 +1181,26 @@ LineResult exec_range(FileRun& fr, int start, int end, int depth) {
                 continue;
             }
             if (okw == "ENDSUB") return fail("O%d ENDSUB inesperado", onum);
-            return fail("O%d: palabra O no soportada (use SUB/ENDSUB)", onum);
+            if (okw == "IF") {
+                double cond = 0.0;
+                std::string eerr;
+                if (!eval_expr(oarg, &cond, eerr))
+                    return fail("O%d IF: %s", onum, eerr.c_str());
+                if (cond != 0.0) continue;
+                auto it = fr.ifs.find(i);
+                if (it == fr.ifs.end()) return fail("O%d IF sin ENDIF", onum);
+                if (it->second.else_idx >= 0) i = it->second.else_idx;
+                else i = it->second.end_idx;
+                continue;
+            }
+            if (okw == "ELSE") {
+                auto it = fr.else_to_end.find(i);
+                if (it == fr.else_to_end.end()) return fail("O%d ELSE sin ENDIF", onum);
+                i = it->second;
+                continue;
+            }
+            if (okw == "ENDIF") continue;
+            return fail("O%d: palabra O no soportada (use SUB/ENDSUB/IF/ELSE/ENDIF)", onum);
         }
         if (raw.size() > 79) return fail("linea de mas de 79 caracteres (limite GRBL)");
         LineResult r = exec_text(raw.c_str());

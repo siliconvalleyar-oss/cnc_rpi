@@ -39,7 +39,8 @@ G54.1 P0–P20, G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M61/M84/M98/M9
 - [x] **[P2]** Subprogramas `M98 P<n> [L<reps>]` / `M99`: rutinas `O<n> SUB` … `O<n> ENDSUB`
   en el mismo archivo o archivo `<n>.nc`; `M99` regresa. Incluye `M61` (herramienta
   sin pausa) y límite de 79 caracteres por línea (GRBL).
-  - Pendiente: bucles O-word (`IF/ELSE/ENDIF`) y variables `#` con expresiones.
+- [x] **[P2]** Variables `#n` con expresiones (`+ - * / MOD`, comparaciones
+  `EQ NE LT LE GT GE`, `AND OR NOT`, corchetes `[...]`) y control `O<num> IF/ELSE/ENDIF`.
 - [x] **[P2]** `G54.1 P0–P20` (offsets de trabajo paramétricos), guardados en `wcs.conf`.
 - [ ] **[P3]** `M56` (parking) y `M56 P1` (estacionar/depositar).
 

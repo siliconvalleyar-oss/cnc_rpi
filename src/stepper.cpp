@@ -207,6 +207,26 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     }
     if (max_steps == 0) return true;
 
+    // Verificar paro de emergencia y finales ANTES de habilitar motores o
+    // fijar direcciones: ningun motor se mueve si hay un final activo.
+    if (stepper_estop_triggered()) {
+        stepper_set_enable(false);
+        printf("*** PARO DE EMERGENCIA: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
+               g_position.x, g_position.y, g_position.z);
+        return false;
+    }
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] == 0) continue;
+        bool min_t = false, max_t = false;
+        if (limits_axis_triggered(a, &min_t, &max_t)) {
+            static const char* names[3] = { "X", "Y", "Z" };
+            printf("*** FIN DE CARRERA %c%s activo: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
+                   names[a][0], max_t ? "+" : "-",
+                   g_position.x, g_position.y, g_position.z);
+            return false;
+        }
+    }
+
     // Habilitar motores y fijar direcciones antes de emitir pulsos.
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
         stepper_set_enable(true);
@@ -438,6 +458,29 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
         return res;
     }
 
+    // Verificar estop y finales antes de habilitar motores o emitir pasos.
+    if (stepper_estop_triggered()) {
+        stepper_set_enable(false);
+        res.status = -4;
+        res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
+        probe_fill_position(&res);
+        printf("*** PARO DE EMERGENCIA: sonda cancelada en X=%.3f Y=%.3f Z=%.3f\n",
+               g_position.x, g_position.y, g_position.z);
+        return res;
+    }
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] == 0) continue;
+        bool min_t = false, max_t = false;
+        if (limits_axis_triggered(a, &min_t, &max_t)) {
+            res.status = -1;
+            res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
+            probe_fill_position(&res);
+            printf("*** FIN DE CARRERA activo: sonda cancelada en X=%.3f Y=%.3f Z=%.3f\n",
+                   g_position.x, g_position.y, g_position.z);
+            return res;
+        }
+    }
+
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) stepper_set_enable(true);
     for (int a = 0; a < 3; a++) {
         if (dir[a] != 0) gpio_hal_write(kDirPin[a], dir_level_for(a, dir[a] > 0));
@@ -490,6 +533,11 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
             if (active[a]) {
                 gpio_hal_write(kStepPin[a], false);
                 g_steps[a] += dir[a];
+                switch (a) {
+                    case 0: g_stepper.x_step_count++; break;
+                    case 1: g_stepper.y_step_count++; break;
+                    default: g_stepper.z_step_count++; break;
+                }
             }
         }
         if (g_probe_sim_enabled) g_probe_sim_count++;
@@ -579,6 +627,11 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
         gpio_hal_delay_us(STEP_PULSE_US);
         gpio_hal_write(kStepPin[axis], false);
         g_steps[axis] += dir_step;
+        switch (axis) {
+            case 0: g_stepper.x_step_count++; break;
+            case 1: g_stepper.y_step_count++; break;
+            default: g_stepper.z_step_count++; break;
+        }
         g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
         g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
         g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
@@ -646,6 +699,11 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
         gpio_hal_delay_us(STEP_PULSE_US);
         gpio_hal_write(kStepPin[axis], false);
         g_steps[axis] += dir_step;
+        switch (axis) {
+            case 0: g_stepper.x_step_count++; break;
+            case 1: g_stepper.y_step_count++; break;
+            default: g_stepper.z_step_count++; break;
+        }
         done++;
         g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
         g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);

@@ -19,6 +19,7 @@ lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code
     G92/G92.1, G10 L2/L20.
   - G43.1/G49 (offset de herramienta en Z) y ciclos G80–G83.
   - Subprogramas M98/M99 (`O<n> SUB` … `ENDSUB` o archivo `<n>.nc`), M61.
+  - Variables `#n` con expresiones y control `O<num> IF/ELSE/ENDIF`.
   - Límite de 79 caracteres por línea (GRBL).
   - **Sonda G38.2–G38.5** (toque y liberación; pin y polaridad configurables).
   - M0/M1 pausa, M2/M30 fin, M3/M4/M5 husillo, M6 cambio de herramienta,

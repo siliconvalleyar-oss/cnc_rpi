@@ -461,6 +461,95 @@ static void test_new_features(void) {
     reset_all();
 }
 
+static void test_vars_flow(void) {
+    // Variables # y expresiones en MDI.
+    reset_all();
+    CHECK(gcode_exec_line("#1 = 10"));
+    CHECK(gcode_exec_line("#2 = [#1 * 2 + 5]"));
+    CHECK(gcode_exec_line("#3 = [#2 / 5]"));
+    CHECK(gcode_exec_line("#4 = [#1 - 12]"));
+    CHECK(gcode_exec_line("G91"));
+    CHECK(gcode_exec_line("G0 X#2"));
+    CHECK(gcode_exec_line("G90"));
+    float x = 0, y = 0, z = 0;
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 25.0, 0.05);
+    CHECK(gcode_exec_line("G0 X[#3 + #4]"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 3.0, 0.05);
+    CHECK(gcode_exec_line("#0 = 1") == false);
+    CHECK(gcode_exec_line("#5 =") == false);
+    CHECK(gcode_exec_line("#6 = [1 / 0]") == false);
+    CHECK(gcode_exec_line("#7 = [#1 LT 20]"));
+    CHECK(gcode_exec_line("G0 X#7"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 1.0, 0.05);
+
+    // IF verdadero ejecuta la rama IF.
+    reset_all();
+    FILE* f = fopen("if1.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nG90\nG54\n#1 = 1\nO100 IF [#1 EQ 1]\n"
+              "G91\nG0 X5\nG90\nO100 ELSE\nG91\nG0 X9\nG90\nO100 ENDIF\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("if1.nc") == true);
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 5.0, 0.05);
+
+    // IF falso con ELSE ejecuta la rama ELSE (con IF anidado).
+    reset_all();
+    f = fopen("if2.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nG90\nG54\n#1 = 0\nO100 IF [#1]\nO101 IF [1]\n"
+              "G0 X9\nO101 ENDIF\nO100 ELSE\nG91\nG0 X2\nG90\nO100 ENDIF\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("if2.nc") == true);
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 2.0, 0.05);
+
+    // IF sin ELSE y falso no ejecuta el cuerpo.
+    reset_all();
+    f = fopen("if3.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nG54\n#1 = 0\nO1 IF [#1]\nG0 X9\nO1 ENDIF\nG0 X1\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("if3.nc") == true);
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 1.0, 0.05);
+
+    // ENDIF sin IF e IF sin ENDIF: error.
+    reset_all();
+    f = fopen("ifbad.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nO1 ENDIF\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("ifbad.nc") == false);
+
+    reset_all();
+    f = fopen("ifbad2.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nO1 IF [1]\nG0 X1\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("ifbad2.nc") == false);
+
+    remove("if1.nc");
+    remove("if2.nc");
+    remove("if3.nc");
+    remove("ifbad.nc");
+    remove("ifbad2.nc");
+    reset_all();
+}
+
 static void test_process_file(void) {
     reset_all();
     FILE* f = fopen("ok.nc", "w");
@@ -523,6 +612,7 @@ int main(void) {
     test_parser_canned();
     test_probe();
     test_new_features();
+    test_vars_flow();
     test_process_file();
 
     remove("wcs.conf");

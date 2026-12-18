@@ -39,7 +39,7 @@ static HomingParams g_homing_defaults[3] = {
 
 ## Homing Sequence Per Axis
 
-The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-269) implements a 3-step homing procedure:
+The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-270) implements a 3-step homing procedure:
 
 ### Step 1: Seek Limit
 - Move toward the target limit (MIN or MAX) at `speed_seek` velocity
@@ -49,11 +49,11 @@ The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-269) implements
 
 ### Step 2: Pull-off Retreat
 - Retract away from the limit by `pull_off_distance` mm at `speed_locate` velocity
-- Ensures the limit switch is no longer triggered
+- Only retreats; this step does not check the switch
 
 ### Step 3: Verify and Set Position
 - Read limit states to confirm the switch is now free
-- If the switch is still triggered after retreat, homing fails
+- If the switch is still triggered after retreat, homing fails (the free-switch check is done here)
 - Set machine position:
   - **MIN homing**: `position = 0.0`
   - **MAX homing**: `position = max_travel` (e.g., Z = 250mm)
@@ -62,7 +62,7 @@ The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-269) implements
 
 **The code correctly detects limit sensor state before continuing movement.**
 
-In `stepper_move_raw_until_limit()` (stepper.cpp:599-663), the main loop (lines 636-654) checks the limit state on every step:
+In `stepper_move_raw_until_limit()` (stepper.cpp:600-663), the main loop (lines 637-654) checks the limit state on every step:
 
 ```c
 for (long i = 0; i < abs_steps; i++) {
@@ -72,9 +72,13 @@ for (long i = 0; i < abs_steps; i++) {
     bool expected = positive ? max_t : min_t;
     bool opposite = positive ? min_t : max_t;
     if (expected) { hit = true; break; }  // <-- STOP when limit triggered
+    if (opposite && !opposite_at_start) { if (error) *error = true; break; }
     // ... step the motor
 }
 ```
+
+Note: the opposite limit is only reported as an error if it was not already
+active when the move started (the axis may be moving away from it).
 
 This satisfies the requirement: **"el codigo primero debe detectar el estado del sensor de limites antes que ejecutar el movimiento"** (the code must first detect the limit sensor state before executing the movement).
 
@@ -120,7 +124,7 @@ This order is logical because:
 
 2. **No undo on partial failure**: If `limits_home_all()` fails partway (e.g., Z succeeds but X fails), the Z axis may have already moved. The function stops but doesn't physically return axes to previous positions. This is typical for embedded CNC firmware where the machine state must be managed externally.
 
-3. **Z MAX homing sets position to `max_mm`**: After Z homes to MAX, the machine position is set to `cnf.z_max_travel` (250mm by default). The work origin is then shifted by `gcode_set_origin_after_home()` which sets `M.g92[2] = 0`, effectively making the homed Z position represent the top surface.
+3. **Z MAX homing sets position to `max_mm`**: After Z homes to MAX, the machine position is set to `cnf.z_max_travel` (250mm by default). `gcode_set_origin_after_home()` then sets `M.g92[2] = 0` and `M.g5x[2] = 0`, so Z stays in machine coordinates: the top limit is `z_max_travel` (250 mm), not zero. This keeps positive Z G-code (e.g. `G0 Z5`) inside the travel range.
 
 ## CNC Usage Validity
 
