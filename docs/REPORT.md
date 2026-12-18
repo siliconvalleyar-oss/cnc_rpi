@@ -115,6 +115,9 @@ The other motion paths follow the same order:
   limit in the travel direction before enabling the driver, and before each step.
 - `stepper_probe_move_result()` checks estop and limits before enabling the
   driver, and rechecks estop, timeout, limits and probe state before each step.
+  The real probe input is debounced in `stepper_probe_triggered()`: a state
+  change requires 2 consecutive equal readings. The first reading of each probe
+  cycle sets the initial state.
 - `limits_read()` treats a limit pin that cannot be read as triggered when the
   GPIO HAL is initialized (fail-safe). With no GPIO (host tests) it does not
   trigger.
@@ -158,6 +161,7 @@ This order is logical because:
 7. **Slow locate and final pull-off** - Repeatable trigger point and detached axis before setting zero
 8. **Post-retreat verification** - Checks limits are free after the final pull-off
 9. **Limit debounce** - 2 consecutive equal samples required for a state change
+10. **Probe debounce** - 2 consecutive equal samples required in `stepper_probe_triggered()`
 
 ### ⚠️ Potential Considerations
 

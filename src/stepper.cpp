@@ -31,6 +31,11 @@ static int g_feed_override = 100;               // % (10..200)
 static bool g_probe_sim_enabled = false;
 static long g_probe_sim_trigger = -1;
 static long g_probe_sim_count = 0;
+// Antirrebote de la sonda real: cambio de estado solo tras N lecturas
+// seguidas iguales. La sonda simulada no usa antirrebote (pruebas exactas).
+#define PROBE_DEBOUNCE_SAMPLES 2
+static int g_probe_cnt = 0;
+static bool g_probe_primed = false;
 // Avance real medido y simulacion de paro de emergencia.
 static volatile float g_actual_feed = 0.0f;
 static bool g_estop_sim = false;
@@ -425,15 +430,19 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
 void stepper_probe_sim_enable(bool enabled) {
     g_probe_sim_enabled = enabled;
     g_probe_sim_count = 0;
+    g_probe_cnt = 0;
+    g_probe_primed = false;
     if (enabled) g_probe_sim_trigger = -1;
 }
 
 void stepper_probe_sim_set_trigger_after_steps(long steps) {
     g_probe_sim_trigger = steps;
     g_probe_sim_count = 0;
+    g_probe_cnt = 0;
+    g_probe_primed = false;
 }
 
-bool stepper_probe_triggered(void) {
+static bool probe_read_raw(void) {
     if (g_probe_sim_enabled) {
         return g_probe_sim_trigger >= 0 && g_probe_sim_count >= g_probe_sim_trigger;
     }
@@ -441,6 +450,25 @@ bool stepper_probe_triggered(void) {
     int lv = gpio_hal_read_raw(cnf.probe_pin);
     if (lv < 0) return false;
     return cnf.probe_active_low ? (lv == 0) : (lv == 1);
+}
+
+bool stepper_probe_triggered(void) {
+    bool raw = probe_read_raw();
+    if (g_probe_sim_enabled) return raw;
+    if (!g_probe_primed) {
+        // Primera lectura: fija el estado actual sin esperar muestras.
+        g_probe_primed = true;
+        g_probe_cnt = raw ? PROBE_DEBOUNCE_SAMPLES : -PROBE_DEBOUNCE_SAMPLES;
+        return raw;
+    }
+    if (raw) {
+        if (g_probe_cnt < 0) g_probe_cnt = 0;
+        if (g_probe_cnt < PROBE_DEBOUNCE_SAMPLES) g_probe_cnt++;
+    } else {
+        if (g_probe_cnt > 0) g_probe_cnt = 0;
+        if (g_probe_cnt > -PROBE_DEBOUNCE_SAMPLES) g_probe_cnt--;
+    }
+    return g_probe_cnt >= PROBE_DEBOUNCE_SAMPLES;
 }
 
 static void probe_fill_position(ProbeResult* r) {
@@ -478,6 +506,9 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
     float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
+    // Reiniciar el antirrebote: la primera lectura del ciclo fija el estado.
+    g_probe_cnt = 0;
+    g_probe_primed = false;
 
     for (int a = 0; a < 3; a++) {
         if (delta[a] == 0.0f) continue;
