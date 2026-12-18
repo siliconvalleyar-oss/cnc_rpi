@@ -32,7 +32,7 @@ lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code
 | X MIN/MAX | 4/18 | Z MIN/MAX | 13/16 |
 | Y STEP/DIR/EN | 22/23/24 | Husillo (relé) | 19 |
 | Y MIN/MAX | 25/27 | Refrigerante (relé) | 17 |
-| OLED SDA/SCL | 2/3 | Sonda | configurable (`probe_pin`, por defecto deshabilitada) |
+| OLED SDA/SCL | 2/3 | Sonda (touch) | 18 (`probe_pin`, activo bajo) |
 
 TB6600: `PUL+/DIR+/ENA+` a 5 V (o 3.3 V), `PUL-/DIR-/ENA-` a cada GPIO.
 Finales de carrera y sonda: contacto a GND con pull-up interno (activo en bajo).
@@ -42,6 +42,7 @@ Husillo y refrigerante: salida on/off, activa en alto por defecto.
 
 ```bash
 make            # bin/App
+make test       # pruebas host-side del parser, config y sonda simulada
 make oled_test  # bin/oled_test (prueba aislada del OLED)
 make clean
 ```
@@ -58,7 +59,22 @@ Se carga al arrancar y sobreescribe los valores de `include/config.h`.
 El menú de consola permite editar y guardar (opción 8 → 5).
 Claves principales: pasos/mm, recorridos, `default_feed`, `soft_limits`,
 `limit_active_low`, `*_invert_dir`, `*_en_level`, `*_home_dir`, `*_pulloff`,
-`spindle_pin`/`spindle_level`, `coolant_pin`/`coolant_level`, `probe_pin`/`probe_active_low`.
+`spindle_pin`/`spindle_level`, `coolant_pin`/`coolant_level`,
+`probe_pin`/`probe_active_low`/`probe_timeout_ms`.
+
+### Sonda de contacto (G38.2/G38.3)
+
+Ejemplo (Z es absoluto en coordenadas de trabajo):
+
+```gcode
+G38.2 Z-50 F100   ; toca la pieza o da error si no hay contacto
+G38.3 Z-50 F100   ; toca la pieza y no da error si no hay contacto
+```
+
+El movimiento se detiene al detectar contacto, respeta el recorrido máximo de
+máquina y el timeout `probe_timeout_ms` (por defecto 5000 ms). Informa estado,
+eje, posición, pasos y error. Para probar sin hardware, `make test` usa la sonda
+simulada (`stepper_probe_sim_enable`).
 
 ## Menú de consola
 

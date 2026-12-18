@@ -52,6 +52,7 @@ static void test_config(void) {
     a.x_home_dir = -1;
     a.z_home_dir = 1;
     a.x_min_active_low = 1;
+    a.probe_timeout_ms = 1234;
     a.soft_limits = false;
     snprintf(a.gcode_dir, sizeof a.gcode_dir, "./otro/");
 
@@ -67,6 +68,7 @@ static void test_config(void) {
     CHECK(b.x_home_dir == -1);
     CHECK(b.z_home_dir == 1);
     CHECK(b.x_min_active_low == 1);
+    CHECK(b.probe_timeout_ms == 1234);
     CHECK(b.soft_limits == false);
     CHECK(strcmp(b.gcode_dir, "./otro/") == 0);
 
@@ -258,6 +260,67 @@ static void test_parser_canned(void) {
     CHECK_NEAR(z, 20.0, 0.02);   // retracta a la Z anterior (G98)
 }
 
+static void test_probe(void) {
+    reset_all();
+    cnf.probe_pin = 18;
+    cnf.probe_active_low = true;
+    cnf.probe_timeout_ms = 5000;
+    stepper_probe_sim_enable(true);
+
+    // Contacto despues de 5 pasos: G38.2 corta y devuelve OK.
+    stepper_probe_sim_set_trigger_after_steps(5);
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.2 Z19 F6000"));
+    float x, y, z;
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(z, 20.0 - 5.0 / 400.0, 0.01);
+
+    // Resultado detallado: eje, pasos y posicion registrados.
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    stepper_probe_sim_set_trigger_after_steps(10);
+    ProbeResult pr = stepper_probe_move_result(0.0f, 0.0f, -1.0f, 6000.0f, true);
+    CHECK(pr.status == 1);
+    CHECK(pr.axis == 2);
+    CHECK(pr.steps[2] == 20L * 400L - 10L);
+    CHECK_NEAR(pr.pos[2], 20.0 - 10.0 / 400.0, 0.01);
+
+    // G38.2 sin contacto = error; G38.3 sin contacto = OK.
+    stepper_probe_sim_set_trigger_after_steps(-1);
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.2 Z19 F6000") == false);
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.3 Z19 F6000") == true);
+
+    // Timeout: movimiento largo con timeout corto.
+    cnf.probe_timeout_ms = 50;
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.2 Z10 F100") == false);
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.3 Z10 F100") == false);
+    pr = stepper_probe_move_result(0.0f, 0.0f, -10.0f, 100.0f, true);
+    CHECK(pr.status == -2);
+
+    // Sonda activa antes de mover = error.
+    cnf.probe_timeout_ms = 5000;
+    stepper_probe_sim_set_trigger_after_steps(0);
+    stepper_set_position(0.0f, 0.0f, 20.0f);
+    gcode_parser_set_position(0.0f, 0.0f, 20.0f);
+    CHECK(gcode_exec_line("G38.2 Z19 F6000") == false);
+
+    // Limite de recorrido de maquina.
+    stepper_probe_sim_set_trigger_after_steps(-1);
+    CHECK(gcode_exec_line("G38.2 Z-1 F6000") == false);
+
+    stepper_probe_sim_enable(false);
+    reset_all();
+}
+
 static void test_process_file(void) {
     reset_all();
     FILE* f = fopen("ok.nc", "w");
@@ -299,6 +362,7 @@ int main(void) {
     test_parser_errors();
     test_parser_arcs();
     test_parser_canned();
+    test_probe();
     test_process_file();
 
     remove("wcs.conf");

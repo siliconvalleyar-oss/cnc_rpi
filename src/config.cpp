@@ -49,6 +49,7 @@ void config_set_defaults(CncConfig* c) {
     // Sonda deshabilitada por defecto: asignar un GPIO libre en cnc.conf
     c->probe_pin = -1;
     c->probe_active_low = true;
+    c->probe_timeout_ms = 5000;
 
     c->spindle_pin = SPINDLE_PIN;
     c->coolant_pin = COOLANT_PIN;
@@ -134,6 +135,7 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_F("z_pulloff", z_pulloff);
     ADD_I("probe_pin", probe_pin);
     ADD_B("probe_active_low", probe_active_low);
+    ADD_I("probe_timeout_ms", probe_timeout_ms);
     ADD_I("spindle_pin", spindle_pin);
     ADD_I("coolant_pin", coolant_pin);
     ADD_I("spindle_level", spindle_level);
@@ -200,6 +202,7 @@ bool config_load(const char* path, CncConfig* c) {
     if (c->x_pulloff < 0) c->x_pulloff = 5.0f;
     if (c->y_pulloff < 0) c->y_pulloff = 5.0f;
     if (c->z_pulloff < 0) c->z_pulloff = 10.0f;
+    if (c->probe_timeout_ms < 0) c->probe_timeout_ms = 5000;
     return true;
 }
 

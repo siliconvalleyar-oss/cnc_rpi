@@ -29,7 +29,8 @@ numero es el GPIO BCM (no el numero de pin fisico).
 | Beep del menu | salida | 0 |
 | OLED SSD1306 | SDA | 2 |
 | OLED SSD1306 | SCL | 3 |
-| Sonda | entrada | configurable (`probe_pin` en `cnc.conf`, por defecto deshabilitada) |
+
+| Sonda (touch) | entrada | 18 (`probe_pin` en `cnc.conf`, activo bajo con pull-up) |
 
 Polaridades y sentido (en `cnc.conf`, con sus valores por defecto):
 
@@ -42,6 +43,8 @@ Polaridades y sentido (en `cnc.conf`, con sus valores por defecto):
 | `*_min_active_low` / `*_max_active_low` | -1 | -1 hereda `limit_active_low` |
 | `spindle_level` / `coolant_level` | 1 | Nivel que enciende la salida (activo en alto) |
 | `beep_level` | 1 | Nivel que activa el beep (activo en alto) |
+| `probe_pin` / `probe_active_low` | 18 / 1 | Entrada de sonda touch; `-1` la deshabilita |
+| `probe_timeout_ms` | 5000 | Timeout máximo de un palpado G38.2/G38.3 (0 = sin timeout) |
 
 El paso a paso usa 200 pasos/vuelta con microstepping 1/16 (3200 pasos/vuelta).
 X e Y usan correa GT2 con polea de 20 dientes: 80 pasos/mm. Z usa husillo de

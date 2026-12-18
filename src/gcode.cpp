@@ -238,7 +238,8 @@ Res motion_to(const double t[3], double feed, bool rapid) {
             double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
             if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
                 static const char* names[3] = { "X", "Y", "Z" };
-                fail("Limite blando %s: %.3f (rango 0..%.0f maq.)", names[a], t[a], max_mm);
+                fail("Limite blando %s: %.3f (rango 0..%.0f maq.)%s", names[a], t[a], max_mm,
+                     (a == 2 && t[a] < 0.0) ? " - Fije origen Z en la superficie (opcion 5)" : "");
                 return RS_ERR;
             }
         }
@@ -637,23 +638,27 @@ LineResult exec_words(const Words& w) {
         if (!ax) return fail("G38.%d sin ejes", sub);
         double t[3];
         calc_target(w, false, unit, t);
-        if (cnf.soft_limits) {
-            for (int a = 0; a < 3; a++) {
-                double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
-                if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
-                    static const char* names[3] = { "X", "Y", "Z" };
-                    fail("Limite blando %s: %.3f (rango 0..%.0f maq.)", names[a], t[a], max_mm);
-                    return LR_ERR;
-                }
+        // La sonda siempre respeta el recorrido maximo de maquina.
+        for (int a = 0; a < 3; a++) {
+            double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+            if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
+                static const char* names[3] = { "X", "Y", "Z" };
+                fail("Sonda: limite de recorrido %s: %.3f (rango 0..%.0f maq.)", names[a], t[a], max_mm);
+                return LR_ERR;
             }
         }
         gcode_sync_position();
-        int pr = stepper_probe_move_mm_ex((float)(t[0] - M.pos[0]), (float)(t[1] - M.pos[1]),
-                                          (float)(t[2] - M.pos[2]), (float)M.feed, expect);
+        ProbeResult pr = stepper_probe_move_result((float)(t[0] - M.pos[0]),
+                                                   (float)(t[1] - M.pos[1]),
+                                                   (float)(t[2] - M.pos[2]),
+                                                   (float)M.feed, expect);
         gcode_sync_position();
-        if (pr < 0) return fail("Sonda: movimiento detenido por limite");
+        if (pr.status == -3) return fail("Sonda: no configurada u ocupada (probe_pin = %d)", cnf.probe_pin);
+        if (pr.status == -2)
+            return fail("G38.%d: timeout de sonda (%.0f ms)", sub, (double)cnf.probe_timeout_ms);
+        if (pr.status == -1) return fail("Sonda: movimiento detenido por limite");
         gcode_parser_report_position();
-        if (pr == 1) return LR_OK;
+        if (pr.status == 1) return LR_OK;
         if (expect) {
             if (sub == 2) return fail("G38.2: la sonda no toco el material");
             printf("G38.3: sin contacto\n");

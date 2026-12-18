@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 // --- Configuracion de pines por eje (0=X, 1=Y, 2=Z) -------------------------
 static const int kStepPin[3] = { STEP_PIN_X, STEP_PIN_Y, STEP_PIN_Z };
@@ -22,6 +23,10 @@ static bool g_enabled[3] = { false, false, false };
 static volatile bool g_busy = false;
 static float g_feed_rate = DEFAULT_FEED_RATE;   // mm/min
 static int g_feed_override = 100;               // % (10..200)
+// Simulacion de sonda para pruebas sin hardware.
+static bool g_probe_sim_enabled = false;
+static long g_probe_sim_trigger = -1;
+static long g_probe_sim_count = 0;
 static CncStepperState g_stepper = {
     false, false, false,
     true, true, true,
@@ -281,36 +286,58 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     return true;
 }
 
+void stepper_probe_sim_enable(bool enabled) {
+    g_probe_sim_enabled = enabled;
+    g_probe_sim_count = 0;
+    if (enabled) g_probe_sim_trigger = -1;
+}
+
+void stepper_probe_sim_set_trigger_after_steps(long steps) {
+    g_probe_sim_trigger = steps;
+    g_probe_sim_count = 0;
+}
+
 bool stepper_probe_triggered(void) {
+    if (g_probe_sim_enabled) {
+        return g_probe_sim_trigger >= 0 && g_probe_sim_count >= g_probe_sim_trigger;
+    }
     if (cnf.probe_pin < 0) return false;
     int lv = gpio_hal_read_raw(cnf.probe_pin);
     if (lv < 0) return false;
     return cnf.probe_active_low ? (lv == 0) : (lv == 1);
 }
 
-// Movimiento de sonda (G38.2/G38.3): como stepper_move_linear_mm pero se
-// detiene en cuanto la sonda se activa.
-// Devuelve 1 = sonda tocada, 0 = termino sin tocar, -1 = limite/error.
-int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
-    return stepper_probe_move_mm_ex(dx, dy, dz, feed_mm_min, true);
+static void probe_fill_position(ProbeResult* r) {
+    for (int a = 0; a < 3; a++) r->steps[a] = g_steps[a];
+    r->pos[0] = g_position.x;
+    r->pos[1] = g_position.y;
+    r->pos[2] = g_position.z;
 }
 
-// Sonda con condicion configurable (grblHAL G38.2..G38.5):
-// expect_triggered = true  -> espera activacion de la sonda.
-// expect_triggered = false -> espera liberacion de la sonda.
-int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
-                            bool expect_triggered) {
+// Resultado detallado de un palpado G38.x (con timeout configurable).
+ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
+                                      float feed_mm_min, bool expect_triggered) {
+    ProbeResult res;
+    memset(&res, 0, sizeof res);
+    res.status = -3;
+    res.axis = -1;
+    probe_fill_position(&res);
     float delta[3] = { dx, dy, dz };
     long dsteps[3] = { 0, 0, 0 };
     int dir[3] = { 0, 0, 0 };
+    int moving_axes = 0;
+    for (int a = 0; a < 3; a++) {
+        if (delta[a] != 0.0f) { moving_axes++; res.axis = a; }
+    }
+    if (moving_axes != 1) res.axis = -1;
 
     if (g_busy) {
         printf("Stepper ocupado, movimiento ignorado\n");
-        return -1;
+        return res;
     }
-    if (cnf.probe_pin < 0) {
+    if (cnf.probe_pin < 0 && !g_probe_sim_enabled) {
         printf("Sonda no configurada (probe_pin = -1)\n");
-        return -1;
+        return res;
     }
     if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
     float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
@@ -337,7 +364,12 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
         long abs_steps = labs(dsteps[a]);
         if (abs_steps > max_steps) max_steps = abs_steps;
     }
-    if (max_steps == 0) return 0;
+    int64_t start_ns = gpio_hal_time_ns();
+    if (max_steps == 0) {
+        res.status = 0;
+        res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
+        return res;
+    }
 
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) stepper_set_enable(true);
     for (int a = 0; a < 3; a++) {
@@ -356,11 +388,16 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
     long acc[3] = { 0, 0, 0 };
     long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
     int result = 0;
+    const long timeout_ms = cnf.probe_timeout_ms > 0 ? cnf.probe_timeout_ms : 0;
 
     for (long tick = 0; tick < max_steps; tick++) {
         bool trig = stepper_probe_triggered();
         if (expect_triggered ? trig : !trig) { result = 1; break; }
         if ((tick & 7) == 0) {
+            if (timeout_ms > 0) {
+                double elapsed_ms = (double)(gpio_hal_time_ns() - start_ns) / 1.0e6;
+                if (elapsed_ms > (double)timeout_ms) { result = -2; break; }
+            }
             bool hit = false;
             for (int a = 0; a < 3; a++) {
                 if (dir[a] == 0) continue;
@@ -387,6 +424,7 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
                 g_steps[a] += dir[a];
             }
         }
+        if (g_probe_sim_enabled) g_probe_sim_count++;
         g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
         g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
         g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
@@ -394,18 +432,38 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
         if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
     }
 
-    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    res.status = result;
+    res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
+    probe_fill_position(&res);
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
-    const char* estado = result < 0 ? "DETENIDA por limite"
+    const char* estado = result == -1 ? "DETENIDA por limite"
+                       : result == -2 ? "TIMEOUT"
+                       : result == -3 ? "ERROR de configuracion"
                        : result == 1 ? (expect_triggered ? "CONTACTO" : "LIBERADA")
                        : (expect_triggered ? "sin contacto" : "sin liberar");
-    printf("Sonda: %s en X=%.3f Y=%.3f Z=%.3f\n", estado,
-           g_position.x, g_position.y, g_position.z);
+    const char* err = result == -1 ? "limite"
+                    : result == -2 ? "timeout"
+                    : result == -3 ? "config" : "ninguno";
+    const char* eje = res.axis == 0 ? "X" : res.axis == 1 ? "Y" : res.axis == 2 ? "Z" : "XYZ";
+    printf("Sonda: %s | eje=%s | pos=X%.3f Y%.3f Z%.3f | pasos=%ld,%ld,%ld | error=%s | t=%.3fs\n",
+           estado, eje, res.pos[0], res.pos[1], res.pos[2],
+           res.steps[0], res.steps[1], res.steps[2], err, res.elapsed_s);
     stepper_set_enable(false);
-    return result;
+    return res;
+}
+
+// Movimiento lineal de sonda: avanza hasta que la sonda se activa o termina.
+int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min) {
+    return stepper_probe_move_mm_ex(dx, dy, dz, feed_mm_min, true);
+}
+
+// Sonda con condicion configurable (grblHAL G38.2..G38.5):
+// expect_triggered = true  -> espera activacion de la sonda.
+// expect_triggered = false -> espera liberacion de la sonda.
+int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
+                            bool expect_triggered) {
+    return stepper_probe_move_result(dx, dy, dz, feed_mm_min, expect_triggered).status;
 }
 
 // Movimiento relativo de un solo eje sin recorte de limites ni parada por limite

@@ -137,6 +137,7 @@ typedef struct {
     // Sonda (G38.2/G38.3). probe_pin = -1: sonda deshabilitada
     int  probe_pin;
     bool probe_active_low;    // true: sonda a GND con pull-up (activo en bajo)
+    int  probe_timeout_ms;    // timeout maximo por palpado (0 = sin timeout)
 
     // Husillo / refrigerante (-1 = sin salida)
     int  spindle_pin;

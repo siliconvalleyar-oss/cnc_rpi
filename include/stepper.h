@@ -75,8 +75,27 @@ int stepper_probe_move_mm(float dx, float dy, float dz, float feed_mm_min);
 // Sonda con condicion configurable:
 // expect_triggered = true  -> se detiene cuando la sonda se activa (G38.2/G38.3).
 // expect_triggered = false -> se detiene cuando la sonda se libera (G38.4/G38.5).
+// Devuelve 1 = condicion cumplida, 0 = fin sin contacto/liberacion,
+// -1 = limite, -2 = timeout, -3 = sonda no configurada u ocupada.
 int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
                             bool expect_triggered);
+
+// Resultado detallado de un palpado.
+typedef struct {
+    int status;          // 1=ok, 0=sin contacto, -1=limite, -2=timeout, -3=error
+    int axis;            // 0=X, 1=Y, 2=Z, -1=combinado/ninguno
+    float pos[3];        // posicion de maquina alcanzada (mm)
+    long steps[3];       // pasos de maquina alcanzados
+    double elapsed_s;    // tiempo transcurrido
+} ProbeResult;
+ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
+                                      float feed_mm_min, bool expect_triggered);
+
+// Modo simulado de sonda para pruebas sin hardware (GPIO real deshabilitado).
+// enabled=false vuelve al GPIO configurado.
+void stepper_probe_sim_enable(bool enabled);
+// El contacto se activa despues de N pasos; -1 = nunca contacta.
+void stepper_probe_sim_set_trigger_after_steps(long steps);
 
 // Fija la posicion actual (pasos y mm) sin mover motores.
 void stepper_set_position(float x, float y, float z);
