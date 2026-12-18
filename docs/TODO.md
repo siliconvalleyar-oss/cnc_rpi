@@ -62,10 +62,12 @@ G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
 
 ## 5. Pruebas y calidad (P1/P2)
 
-- [ ] **[P1]** Pruebas host-side (`make test`) para:
+- [x] **[P1]** Pruebas host-side (`make test`) para:
   - parser G-code (modal, arcos, G10/G92/G54–G59, unidades, ciclos, sonda);
   - `config_load`/`config_save` y round-trip de `cnc.conf`;
   - conversión MPos ↔ WPos.
+  - Implementado en `tests/test_main.cpp` (112 chequeos). Al probar `G43.1` se
+    corrigió el rechazo de palabras de eje sin G0/G1 cuando hay offset TLO.
 - [ ] **[P2]** Compilar con `-Wall -Wextra` sin avisos en todos los objetivos
   (`make`, `make oled_test`, `make test`).
 - [ ] **[P2]** Revisar/eliminar código muerto: `src/limits.cpp`, `include/limits.h`

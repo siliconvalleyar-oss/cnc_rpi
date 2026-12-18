@@ -673,7 +673,7 @@ LineResult exec_words(const Words& w) {
         if (ax) do_motion = true;
         if (arc && (arcw || mot >= 0)) do_motion = true;
         if (canned && mot >= 0) do_motion = true;
-        if (M.motion == 800 && (ax || arcw)) return fail("Palabras de eje sin G0/G1/G2/G3");
+        if (M.motion == 800 && (ax || arcw) && !tlo_mode) return fail("Palabras de eje sin G0/G1/G2/G3");
     }
     if (g53 && M.motion != 0 && M.motion != 10) return fail("G53 solo con G0/G1");
     if (do_motion) {

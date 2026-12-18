@@ -8,6 +8,7 @@
 #                          (aarch64 → ARM32 arm-linux-gnueabihf)
 #   make crossover32    -> compilación cruzada ARM 32-bit (arm-linux-gnueabihf)
 #   make crossover64    -> compilación cruzada ARM 64-bit (aarch64-linux-gnu)
+#   make test           -> pruebas host-side (sin hardware, sin GPIO real)
 #   make run            -> ejecuta el binario con sudo (requiere acceso al HW)
 #                          (usa la app con --version: make run ARGS="--version")
 #   make clean          -> elimina objetos y binario
@@ -95,7 +96,7 @@ else
 endif
 
 # --- Objetivos por defecto ---------------------------------------------------
-.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test
+.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test test
 
 all: $(BINARY)
 
@@ -122,9 +123,17 @@ oled_test: $(SRC_DIR)/oled_test.cpp $(SRC_DIR)/oled_driver.cpp
 	$(CC) -I$(INC_DIR) -I$(INC_DIR)/oled -std=c++17 -Wall -Wextra -O2 $^ -lm -o $(OLED_TEST_BIN)
 	@echo "Compilado: $(OLED_TEST_BIN)"
 
+# Pruebas host-side del parser, configuracion y WCS (no usan GPIO real).
+TEST_BIN := $(BIN_DIR)/test_runner
+test:
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(CXXFLAGS) tests/test_main.cpp src/gcode.cpp src/config.cpp src/stepper.cpp src/gpio_hal.cpp src/cnc_limits.cpp $(LDFLAGS) $(LIBS) -o $(TEST_BIN)
+	@echo "Ejecutando pruebas: $(TEST_BIN)"
+	./$(TEST_BIN)
+
 # Limpia objetos y binario.
 clean:
-	rm -rf $(BUILD_DIR) $(BINARY)
+	rm -rf $(BUILD_DIR) $(BINARY) $(TEST_BIN)
 	@echo "Limpieza completada."
 
 # Limpia objetos, binario y sysroot cruzado descargado.
