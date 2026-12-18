@@ -161,9 +161,9 @@ static void show_status(void) {
 static void action_home_all(void) {
     printf("Haciendo homing de todos los ejes...\n");
     limits_home_all();
-    if (cnf.zero_after_home) gcode_set_origin_here();
+    if (cnf.zero_after_home) gcode_set_origin_after_home();
     sync_parser_to_stepper();
-    printf("Homing terminado. Origen de trabajo fijado en la posicion actual.\n");
+    printf("Homing terminado. Origen de trabajo XY fijado en la posicion actual (Z en maquina).\n");
     app_refresh_display();
 }
 

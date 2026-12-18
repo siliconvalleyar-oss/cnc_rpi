@@ -808,6 +808,21 @@ void gcode_set_origin_here(void) {
     wcs_save();
 }
 
+void gcode_set_origin_after_home(void) {
+    // Tras el homing se fija el cero de trabajo en X/Y (esquina de homing).
+    // El eje Z queda en coordenadas de maquina (offset 0) para que los
+    // G-code con Z positivo (p.ej. G0 Z5) no salgan del recorrido cuando el
+    // homing de Z esta en el maximo.
+    gcode_sync_position();
+    for (int a = 0; a < 2; a++) {
+        M.g92[a] = 0;
+        M.g5x[M.cs - 54][a] = M.pos[a] - M.tlo[a];
+    }
+    M.g92[2] = 0;
+    M.g5x[M.cs - 54][2] = 0;
+    wcs_save();
+}
+
 GcodeParserState gcode_parser_get_state(void) {
     GcodeParserState s;
     s.x = (float)M.pos[0];
@@ -857,7 +872,7 @@ bool gcode_parser_process_file(const char* filename) {
     M.spindle = 0;
 
     char buf[512];
-    bool completed = false, stopped = false;
+    bool completed = false, stopped = false, had_error = false;
     g_stop = false;
     g_line = 0;
     while (fgets(buf, sizeof buf, f)) {
@@ -867,14 +882,15 @@ bool gcode_parser_process_file(const char* filename) {
         size_t n = strlen(buf);
         if (n == sizeof(buf) - 1 && buf[n - 1] != '\n' && !feof(f)) {
             fail("linea demasiado larga");
+            had_error = true;
             break;
         }
         LineResult r = exec_text(buf);
-        if (r == LR_ERR) break;
+        if (r == LR_ERR) { had_error = true; break; }
         if (r == LR_STOP) { stopped = true; break; }
         if (r == LR_END) { completed = true; break; }
     }
-    if (!completed && !stopped && !ferror(f)) completed = true;
+    if (!completed && !stopped && !had_error && !ferror(f)) completed = true;
 
     fclose(f);
     gcode_parser_shutdown();

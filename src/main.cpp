@@ -226,7 +226,7 @@ static void app_auto_home_start(void) {
     limits_home_all();
 
     // Tras el homing, fijar origen de trabajo en la posicion actual si aplica.
-    if (cnf.zero_after_home) gcode_set_origin_here();
+    if (cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
 
     printf("Auto-homing complete\n");

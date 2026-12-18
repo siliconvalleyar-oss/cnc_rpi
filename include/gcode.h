@@ -40,6 +40,7 @@ void gcode_sync_position(void);
 
 // Coordenadas de trabajo (G5x + G92)
 void gcode_set_origin_here(void);          // cero de trabajo = posicion actual
+void gcode_set_origin_after_home(void);    // fija X/Y en la posicion actual; Z queda en maquina
 void gcode_get_wco(float out[3]);          // offset activo
 void gcode_mpos_to_wpos(const float m[3], float w[3]);
 
