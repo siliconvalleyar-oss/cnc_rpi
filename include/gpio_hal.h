@@ -38,6 +38,8 @@ bool gpio_hal_set_input_pullup(int gpio);
 // Precision timing (CLOCK_MONOTONIC, hybrid sleep + spin for the last 60 us).
 int64_t gpio_hal_time_ns(void);
 void gpio_hal_delay_us(uint64_t us);
+// Espera activa hasta el instante absoluto t (CLOCK_MONOTONIC, nanosegundos).
+void gpio_hal_wait_until_ns(int64_t t);
 void gpio_hal_delay_ms(uint64_t ms);
 
 // Best-effort real-time priority for the current thread (step generation).

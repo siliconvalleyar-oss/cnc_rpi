@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <atomic>
 
 // --- Configuracion de pines por eje (0=X, 1=Y, 2=Z) -------------------------
 static const int kStepPin[3] = { STEP_PIN_X, STEP_PIN_Y, STEP_PIN_Z };
@@ -19,6 +20,9 @@ static const int kEnPin[3]   = { EN_PIN_X,   EN_PIN_Y,   EN_PIN_Z   };
 // --- Estado interno ---------------------------------------------------------
 static long g_steps[3] = { 0, 0, 0 };          // Posicion de maquina en pasos enteros
 static CncPosition g_position = { 0.0f, 0.0f, 0.0f }; // Posicion en mm (derivada de g_steps)
+// Copia atomica de g_position para lecturas desde el hilo de pantalla sin
+// carreras de datos con el hilo que genera los pulsos STEP.
+static std::atomic<float> g_live[3] = { std::atomic<float>(0.0f), std::atomic<float>(0.0f), std::atomic<float>(0.0f) };
 static bool g_enabled[3] = { false, false, false };
 static volatile bool g_busy = false;
 static float g_feed_rate = DEFAULT_FEED_RATE;   // mm/min
@@ -59,6 +63,35 @@ static float axis_accel(int axis) {
         case 0: return cnf.x_accel;
         case 1: return cnf.y_accel;
         default: return cnf.z_accel;
+    }
+}
+
+static void publish_live_position(void) {
+    g_live[0].store(g_position.x, std::memory_order_relaxed);
+    g_live[1].store(g_position.y, std::memory_order_relaxed);
+    g_live[2].store(g_position.z, std::memory_order_relaxed);
+}
+
+// Posicion en mm derivada de los pasos enteros (sin error acumulado).
+static void update_position_from_steps(void) {
+    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    publish_live_position();
+}
+
+// Espera al siguiente tick con reloj absoluto. Si ya se paso el instante,
+// reinicia la referencia al ahora para no recuperar atraso de golpe (evita
+// rafagas de pasos demasiado rapidas que harian perder pasos al motor).
+static void wait_next_tick(int64_t* next_tick_ns, double interval_us) {
+    int64_t interval_ns = (int64_t)llround(interval_us * 1000.0);
+    if (interval_ns < 1000) interval_ns = 1000;
+    *next_tick_ns += interval_ns;
+    int64_t now = gpio_hal_time_ns();
+    if (*next_tick_ns > now) {
+        gpio_hal_wait_until_ns(*next_tick_ns);
+    } else {
+        *next_tick_ns = now;
     }
 }
 
@@ -128,6 +161,7 @@ void stepper_init(void) {
     stepper_set_enable(false);
     g_steps[0] = g_steps[1] = g_steps[2] = 0;
     g_position.x = g_position.y = g_position.z = 0.0f;
+    publish_live_position();
     g_feed_rate = cnf.default_feed > 0.0f ? cnf.default_feed : DEFAULT_FEED_RATE;
     printf("Stepper motors initialized (pulse %d us, gpio %s)\n",
            STEP_PULSE_US, gpio_hal_chip_name());
@@ -143,6 +177,7 @@ void stepper_step_x(void) {
     pulse_step_pin(STEP_PIN_X);
     g_steps[0]++;
     g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
+    g_live[0].store(g_position.x, std::memory_order_relaxed);
     g_stepper.x_step_count++;
 }
 
@@ -150,6 +185,7 @@ void stepper_step_y(void) {
     pulse_step_pin(STEP_PIN_Y);
     g_steps[1]++;
     g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
+    g_live[1].store(g_position.y, std::memory_order_relaxed);
     g_stepper.y_step_count++;
 }
 
@@ -157,6 +193,7 @@ void stepper_step_z(void) {
     pulse_step_pin(STEP_PIN_Z);
     g_steps[2]++;
     g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    g_live[2].store(g_position.z, std::memory_order_relaxed);
     g_stepper.z_step_count++;
 }
 
@@ -178,20 +215,19 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
 
     // Calcular destino en pasos, respetando limites de recorrido.
+    // Se parte de la posicion objetivo exacta en mm (no redondeada a pasos)
+    // para que las fracciones de paso de movimientos pequenos se acumulen y
+    // no se pierdan pasos (arcos y tramos cortos).
+    double target_mm[3] = { (double)g_position.x, (double)g_position.y, (double)g_position.z };
     for (int a = 0; a < 3; a++) {
         if (delta[a] == 0.0f) continue;
 
-        float target_mm = 0.0f;
-        switch (a) {
-            case 0: target_mm = g_position.x + delta[a]; break;
-            case 1: target_mm = g_position.y + delta[a]; break;
-            default: target_mm = g_position.z + delta[a]; break;
-        }
-        float max_mm = axis_max_travel(a);
-        if (target_mm < 0.0f) { target_mm = 0.0f; clamped = true; }
-        if (target_mm > max_mm) { target_mm = max_mm; clamped = true; }
+        target_mm[a] += (double)delta[a];
+        double max_mm = axis_max_travel(a);
+        if (target_mm[a] < 0.0) { target_mm[a] = 0.0; clamped = true; }
+        if (target_mm[a] > max_mm) { target_mm[a] = max_mm; clamped = true; }
 
-        long target_steps = lroundf(target_mm * axis_steps_per_mm(a));
+        long target_steps = (long)llround(target_mm[a] * (double)axis_steps_per_mm(a));
         dsteps[a] = target_steps - g_steps[a];
         dir[a] = (dsteps[a] > 0) ? 1 : ((dsteps[a] < 0) ? -1 : 0);
     }
@@ -205,7 +241,15 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         long abs_steps = labs(dsteps[a]);
         if (abs_steps > max_steps) max_steps = abs_steps;
     }
-    if (max_steps == 0) return true;
+    if (max_steps == 0) {
+        // Sin pasos enteros que dar: guardar la posicion objetivo exacta
+        // para que la fraccion de paso se acumule en el siguiente movimiento.
+        g_position.x = (float)target_mm[0];
+        g_position.y = (float)target_mm[1];
+        g_position.z = (float)target_mm[2];
+        publish_live_position();
+        return true;
+    }
 
     // Verificar paro de emergencia y finales ANTES de habilitar motores o
     // fijar direcciones: ningun motor se mueve si hay un final activo.
@@ -281,6 +325,7 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     int limit_side = 0;   // +1 = max, -1 = min
     bool estop_hit = false;
     int64_t t_start = gpio_hal_time_ns();
+    int64_t next_tick_ns = t_start;
 
     for (long tick = 0; tick < max_steps; tick++) {
         // Paro de emergencia y finales de carrera en cada paso.
@@ -334,20 +379,24 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         }
 
         // Posicion en vivo (el hilo de pantalla la lee durante el movimiento).
-        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+        update_position_from_steps();
 
-        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
-        if (rest_us > 0) {
-            gpio_hal_delay_us((uint32_t)rest_us);
-        }
+        // Siguiente tick por reloj absoluto (sin acumular el tiempo de
+        // proceso de cada pulso y sin rafagas de recuperacion).
+        wait_next_tick(&next_tick_ns, interval_us);
     }
 
-    // Actualizar posicion en mm desde los pasos enteros (sin acumular error).
-    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    // Posicion final: si el movimiento termino completo se conserva la
+    // posicion objetivo exacta en mm; si se detuvo por limite/estop, la
+    // posicion real es la de los pasos alcanzados.
+    if (limit_hit || estop_hit) {
+        update_position_from_steps();
+    } else {
+        g_position.x = (float)target_mm[0];
+        g_position.y = (float)target_mm[1];
+        g_position.z = (float)target_mm[2];
+        publish_live_position();
+    }
 
     // Avance real medido (mm/min) sobre el tiempo transcurrido.
     double elapsed_s = (double)(gpio_hal_time_ns() - t_start) / 1.0e9;
@@ -499,6 +548,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
     int result = 0;
     const long timeout_ms = cnf.probe_timeout_ms > 0 ? cnf.probe_timeout_ms : 0;
+    int64_t next_tick_ns = start_ns;
 
     for (long tick = 0; tick < max_steps; tick++) {
         bool trig = stepper_probe_triggered();
@@ -541,11 +591,8 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
             }
         }
         if (g_probe_sim_enabled) g_probe_sim_count++;
-        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
-        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
-        if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
+        update_position_from_steps();
+        wait_next_tick(&next_tick_ns, interval_us);
     }
 
     res.status = result;
@@ -599,10 +646,32 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
     float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
 
+    bool positive = (dsteps > 0);
+
+    // Verificar estop y el final del sentido de avance ANTES de habilitar
+    // motores o fijar direccion: ningun motor se mueve si hay un limite
+    // activo en ese sentido.
+    if (stepper_estop_triggered()) {
+        if (error) *error = true;
+        printf("*** PARO DE EMERGENCIA: movimiento cancelado\n");
+        return false;
+    }
+    {
+        bool min_t = false, max_t = false;
+        limits_axis_triggered(axis, &min_t, &max_t);
+        if (positive ? max_t : min_t) {
+            if (error) *error = true;
+            static const char* names[3] = { "X", "Y", "Z" };
+            printf("*** FIN DE CARRERA %c%s activo: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
+                   names[axis][0], positive ? "+" : "-",
+                   g_position.x, g_position.y, g_position.z);
+            return false;
+        }
+    }
+
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
         stepper_set_enable(true);
     }
-    bool positive = (dsteps > 0);
     gpio_hal_write(kDirPin[axis], dir_level_for(axis, positive));
     gpio_hal_delay_us(DIR_SETUP_US);
 
@@ -614,6 +683,7 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
     g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
     int dir_step = positive ? 1 : -1;
+    int64_t next_tick_ns = gpio_hal_time_ns();
 
     bool stopped = false;
     for (long i = 0; i < abs_steps; i++) {
@@ -632,16 +702,11 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
             case 1: g_stepper.y_step_count++; break;
             default: g_stepper.z_step_count++; break;
         }
-        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
-        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
-        if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
+        update_position_from_steps();
+        wait_next_tick(&next_tick_ns, interval_us);
     }
 
-    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    update_position_from_steps();
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
     if (stopped && error) *error = true;
@@ -664,10 +729,29 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
 
+    bool positive = (dsteps > 0);
+
+    // Leer los finales ANTES de habilitar motores o fijar direccion.
+    // Si el final del sentido de avance ya esta activo, no se mueve ni un
+    // paso y se informa como limite encontrado (hit).
+    if (stepper_estop_triggered()) {
+        if (error) *error = true;
+        printf("*** PARO DE EMERGENCIA: homing cancelado\n");
+        return false;
+    }
+    bool min0 = false, max0 = false;
+    limits_axis_triggered(axis, &min0, &max0);
+    if (positive ? max0 : min0) {
+        if (moved_mm) *moved_mm = 0.0f;
+        return true;
+    }
+    // Si el final opuesto ya estaba activo al arrancar (el eje sale de el),
+    // no se toma como error; solo cuenta si se activa durante el avance.
+    bool opposite_at_start = positive ? min0 : max0;
+
     if (!g_enabled[0] || !g_enabled[1] || !g_enabled[2]) {
         stepper_set_enable(true);
     }
-    bool positive = (dsteps > 0);
     gpio_hal_write(kDirPin[axis], dir_level_for(axis, positive));
     gpio_hal_delay_us(DIR_SETUP_US);
 
@@ -678,12 +762,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
 
     g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
-
-    // Si el final opuesto ya estaba activo al arrancar (el eje sale de el),
-    // no se toma como error; solo cuenta si se activa durante el avance.
-    bool min0 = false, max0 = false;
-    limits_axis_triggered(axis, &min0, &max0);
-    bool opposite_at_start = positive ? min0 : max0;
+    int64_t next_tick_ns = gpio_hal_time_ns();
 
     long done = 0;
     bool hit = false;
@@ -705,16 +784,11 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
             default: g_stepper.z_step_count++; break;
         }
         done++;
-        g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-        g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-        g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
-        int rest_us = (int)llround(interval_us) - STEP_PULSE_US;
-        if (rest_us > 0) gpio_hal_delay_us((uint32_t)rest_us);
+        update_position_from_steps();
+        wait_next_tick(&next_tick_ns, interval_us);
     }
 
-    g_position.x = (float)g_steps[0] / axis_steps_per_mm(0);
-    g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
-    g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
+    update_position_from_steps();
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
     if (moved_mm) *moved_mm = (float)(done * dir_step) / spm;
@@ -745,10 +819,15 @@ void stepper_set_position(float x, float y, float z) {
     g_steps[0] = lroundf(x * axis_steps_per_mm(0));
     g_steps[1] = lroundf(y * axis_steps_per_mm(1));
     g_steps[2] = lroundf(z * axis_steps_per_mm(2));
+    publish_live_position();
 }
 
 CncPosition stepper_get_position(void) {
-    return g_position;
+    CncPosition p;
+    p.x = g_live[0].load(std::memory_order_relaxed);
+    p.y = g_live[1].load(std::memory_order_relaxed);
+    p.z = g_live[2].load(std::memory_order_relaxed);
+    return p;
 }
 
 void stepper_wake(void) {

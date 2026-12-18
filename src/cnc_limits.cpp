@@ -109,8 +109,11 @@ LimitState limits_read(int axis) {
     if (g_limits[axis].max_active_low) {
         max_triggered = !val_max;
     }
-    if (!ok_min) min_triggered = false;
-    if (!ok_max) max_triggered = false;
+    // Si el GPIO esta inicializado y un final no se puede leer, se trata
+    // como activado (fallo seguro): no se mueve el motor hacia un tope
+    // cuyo estado se desconoce. Sin GPIO (pruebas host) no se dispara.
+    if (!ok_min) min_triggered = (gpio_hal_fd >= 0);
+    if (!ok_max) max_triggered = (gpio_hal_fd >= 0);
 
     // Update state
     g_limits[axis].state_min = min_triggered ? LIMIT_CLOSED : LIMIT_OPEN;
@@ -202,7 +205,8 @@ bool limits_homming_axis(int axis) {
     printf("Homing eje %d (%s), recorrido max %.1f mm\n",
            axis, toward_min ? "min" : "max", max_mm);
 
-    stepper_set_enable(true);
+    // Los motores se habilitan dentro de stepper_move_raw_* solo despues de
+    // verificar estop y finales de carrera.
     g_homing_state[axis] = HOMING_SEEK;
 
     // 1) Aproximacion rapida hasta el interruptor. Se revisa el sensor en
@@ -283,6 +287,7 @@ bool limits_home_all(void) {
     }
     if (!ok) {
         stepper_set_enable(false);
+        gcode_sync_position();
         printf("Homing con errores\n");
         return false;
     }
@@ -298,6 +303,7 @@ bool limits_home_all(void) {
     }
     if (!ok) {
         stepper_set_enable(false);
+        gcode_sync_position();
         printf("Homing con errores\n");
         return false;
     }

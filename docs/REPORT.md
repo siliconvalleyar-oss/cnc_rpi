@@ -39,17 +39,18 @@ static HomingParams g_homing_defaults[3] = {
 
 ## Homing Sequence Per Axis
 
-The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-270) implements a 3-step homing procedure:
+The function `limits_homming_axis(int axis)` (cnc_limits.cpp:191-273) implements a 3-step homing procedure:
 
 ### Step 1: Seek Limit
 - Move toward the target limit (MIN or MAX) at `speed_seek` velocity
-- Uses `stepper_move_raw_until_limit()` which checks the limit sensor **in every step**
+- Uses `stepper_move_raw_until_limit()`, which reads the limit sensor and the estop **before enabling the driver or setting DIR**, and also checks them **in every step**
+- If the target limit is already active when homing starts, no step is emitted and the limit is reported as found
 - When the limit triggers, movement stops immediately
 - Timeout after `max_mm + pull_off_distance + 10.0` mm of travel
 
 ### Step 2: Pull-off Retreat
 - Retract away from the limit by `pull_off_distance` mm at `speed_locate` velocity
-- Only retreats; this step does not check the switch
+- `stepper_move_raw_mm()` checks the estop and the limit in the travel direction before enabling the driver and in every step. It does not check whether the switch was released; step 3 verifies that.
 
 ### Step 3: Verify and Set Position
 - Read limit states to confirm the switch is now free
@@ -60,15 +61,28 @@ The function `limits_homming_axis(int axis)` (cnc_limits.cpp:188-270) implements
 
 ## Limit Sensor Detection Before Movement
 
-**The code correctly detects limit sensor state before continuing movement.**
+**All movement functions verify limits before moving any motor.**
 
-In `stepper_move_raw_until_limit()` (stepper.cpp:600-663), the main loop (lines 637-654) checks the limit state on every step:
+The shared rule is: read estop and limit switches first; only then enable the
+drivers, set DIR and emit STEP pulses. If a limit is active, no pulse is sent.
+
+In `stepper_move_raw_until_limit()` (stepper.cpp:718-798) the check is done
+before enabling the driver and repeated in every step:
 
 ```c
+// Before enabling motors or setting DIR:
+if (stepper_estop_triggered()) { if (error) *error = true; return false; }
+bool min0 = false, max0 = false;
+limits_axis_triggered(axis, &min0, &max0);
+if (positive ? max0 : min0) {
+    if (moved_mm) *moved_mm = 0.0f;
+    return true;                    // limit already active: no movement
+}
+// ... enable driver and set DIR ...
 for (long i = 0; i < abs_steps; i++) {
     if (stepper_estop_triggered()) { if (error) *error = true; break; }
     bool min_t = false, max_t = false;
-    limits_axis_triggered(axis, &min_t, &max_t);  // <-- Sensor read per step
+    limits_axis_triggered(axis, &min_t, &max_t);  // <-- sensor read per step
     bool expected = positive ? max_t : min_t;
     bool opposite = positive ? min_t : max_t;
     if (expected) { hit = true; break; }  // <-- STOP when limit triggered
@@ -80,11 +94,23 @@ for (long i = 0; i < abs_steps; i++) {
 Note: the opposite limit is only reported as an error if it was not already
 active when the move started (the axis may be moving away from it).
 
+The other motion paths follow the same order:
+- `stepper_move_linear_mm()` checks estop and every limit of the moving axes
+  before enabling drivers, setting DIR or emitting the first step, and checks
+  them again before each step.
+- `stepper_move_raw_mm()` (used by the homing pull-off) checks estop and the
+  limit in the travel direction before enabling the driver, and before each step.
+- `stepper_probe_move_result()` checks estop and limits before enabling the
+  driver, and rechecks estop, timeout, limits and probe state before each step.
+- `limits_read()` treats a limit pin that cannot be read as triggered when the
+  GPIO HAL is initialized (fail-safe). With no GPIO (host tests) it does not
+  trigger.
+
 This satisfies the requirement: **"el codigo primero debe detectar el estado del sensor de limites antes que ejecutar el movimiento"** (the code must first detect the limit sensor state before executing the movement).
 
 ## Homing Order: `limits_home_all()`
 
-The function home all axes in this order (cnc_limits.cpp:272-318):
+The function homes all axes in this order (cnc_limits.cpp:276-325):
 
 1. **Z axis first** (homes to MAX - raises Z up)
 2. **X axis** (homes to MIN)
@@ -113,7 +139,7 @@ This order is logical because:
 1. **X homes to MIN** - Confirmed via `x_home_dir = -1` → `use_min_limit = true`
 2. **Y homes to MIN** - Confirmed via `y_home_dir = -1` → `use_min_limit = true`
 3. **Z homes to MAX** - Confirmed via `z_home_dir = 1` → `use_min_limit = false`
-4. **Limit sensor checked per step** - Confirmed in `stepper_move_raw_until_limit()`
+4. **Limit sensor checked before enabling motors and per step** - Confirmed in `stepper_move_raw_until_limit()`, `stepper_move_raw_mm()`, `stepper_move_linear_mm()` and `stepper_probe_move_result()`
 5. **Homing order Z → X → Y** - Logical and implemented
 6. **Pull-off retraction** - Implemented with axis-specific distances (X: 5mm, Y: 5mm, Z: 10mm)
 7. **Post-retreat verification** - Checks limits are free after pull-off
@@ -132,7 +158,7 @@ The implementation corresponds to a **standard 3-axis CNC controller** (router/m
 
 - **X-axis**: Minimum limit homing (common for machines where X=0 is the mechanical left side)
 - **Y-axis**: Minimum limit homing (common for machines where Y=0 is the front mechanical side)
-- **Z-axis**: Maximum limit homing (common for z=0 being the table surface, and homing raises the Z axis to its top limit)
+- **Z-axis**: Maximum limit homing (homing raises the Z axis to its top limit, which becomes machine coordinate `z_max_travel`; the work Z zero can be set at the table surface)
 
 This configuration is consistent with GRBL and other popular CNC firmwares where:
 - X and Y typically home to MIN (0,0) corner

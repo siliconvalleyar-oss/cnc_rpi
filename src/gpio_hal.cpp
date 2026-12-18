@@ -171,6 +171,10 @@ void gpio_hal_delay_us(uint64_t us) {
     sleep_until_ns(gpio_hal_time_ns() + (int64_t)us * 1000);
 }
 
+void gpio_hal_wait_until_ns(int64_t t) {
+    sleep_until_ns(t);
+}
+
 void gpio_hal_delay_ms(uint64_t ms) {
     struct timespec ts;
     ts.tv_sec = (time_t)(ms / 1000);
