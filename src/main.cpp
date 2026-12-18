@@ -238,13 +238,13 @@ static void app_auto_home_start(void) {
     }
 
     // Homing de los ejes (Z, X, Y segun cnc_limits)
-    limits_home_all();
+    bool ok = limits_home_all();
 
     // Tras el homing, fijar origen de trabajo en la posicion actual si aplica.
-    if (cnf.zero_after_home) gcode_set_origin_after_home();
+    if (ok && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
 
-    printf("Auto-homing complete\n");
+    printf(ok ? "Auto-homing complete\n" : "Auto-homing con errores\n");
 
     app_refresh_display();
     gpio_hal_delay_ms(300);

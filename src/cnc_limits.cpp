@@ -145,6 +145,16 @@ bool limits_any_triggered(void) {
     return false;
 }
 
+bool limits_axis_triggered(int axis, bool* min_t, bool* max_t) {
+    if (min_t) *min_t = false;
+    if (max_t) *max_t = false;
+    if (axis < 0 || axis > 2) return false;
+    limits_read(axis);
+    if (min_t) *min_t = g_limits[axis].triggered_min;
+    if (max_t) *max_t = g_limits[axis].triggered_max;
+    return g_limits[axis].triggered_min || g_limits[axis].triggered_max;
+}
+
 // Get limit config
 LimitConfig limits_get_config(int axis) {
     if (axis < 0 || axis > 2) {
@@ -173,8 +183,8 @@ void limits_set_config(int axis, int gpio_min, int gpio_max,
            axis, gpio_min, gpio_max, min_active_low, max_active_low);
 }
 
-// Homing real por eje: busca el final de carrera, retrocede, aproxima lento,
-// fija el cero del eje y se separa del interruptor.
+// Homing real por eje: busca el final de carrera, retrocede apenas lo detecta
+// y fija el cero del eje, sin volver a empujar el tope.
 bool limits_homming_axis(int axis) {
     if (axis < 0 || axis > 2) return false;
 
@@ -195,12 +205,19 @@ bool limits_homming_axis(int axis) {
     stepper_set_enable(true);
     g_homing_state[axis] = HOMING_SEEK;
 
-    // 1) Aproximacion rapida hasta el interruptor. Se detiene en el paso
-    // exacto en que el final se activa (timeout por distancia).
+    // 1) Aproximacion rapida hasta el interruptor. Se revisa el sensor en
+    // cada paso y se detiene en cuanto se activa (timeout por distancia).
     bool found = false;
+    bool error = false;
     float limit_dist = max_mm + params.pull_off_distance + 10.0f;
     found = stepper_move_raw_until_limit(axis, dir * limit_dist,
-                                         params.speed_seek, NULL);
+                                         params.speed_seek, NULL, &error);
+    if (error) {
+        printf("Homing eje %d: ERROR, final inesperado o paro de emergencia\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
     if (!found) {
         printf("Homing eje %d: timeout (no se encontro el interruptor)\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
@@ -208,24 +225,28 @@ bool limits_homming_axis(int axis) {
         return false;
     }
 
-    // 2) Retroceso (pull-off) para salir del interruptor.
+    // 2) Retroceso inmediato (pull-off) para salir del interruptor.
+    // No se vuelve a empujar el tope: apenas se detecta, se separa.
     g_homing_state[axis] = HOMING_PULLOFF;
-    stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
-
-    // 3) Aproximacion lenta hasta el interruptor (parada por paso).
-    g_homing_state[axis] = HOMING_LOCATE;
-    float locate_dist = params.pull_off_distance + 10.0f;
-    found = stepper_move_raw_until_limit(axis, dir * locate_dist,
-                                         params.speed_locate, NULL);
-    if (!found) {
-        printf("Homing eje %d: timeout en aproximacion lenta\n", axis);
+    bool pull_error = false;
+    stepper_move_raw_mm(axis, -dir * params.pull_off_distance,
+                        params.speed_locate, &pull_error);
+    if (pull_error) {
+        printf("Homing eje %d: ERROR al retroceder del interruptor\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
         stepper_set_enable(false);
         return false;
     }
 
-    // 4) Separar del interruptor y fijar cero de maquina en el eje.
-    stepper_move_raw_mm(axis, -dir * params.pull_off_distance, params.speed_locate);
+    // 3) Verificar que el interruptor quedo libre tras el retroceso.
+    bool min_t = false, max_t = false;
+    limits_axis_triggered(axis, &min_t, &max_t);
+    if (toward_min ? min_t : max_t) {
+        printf("Homing eje %d: ERROR, el final sigue activo tras el retroceso\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
 
     // Coordenada de maquina: 0 en MIN (coordenadas crecen hacia MAX) o
     // recorrido completo en MAX (coordenadas crecen hacia MIN).
@@ -248,39 +269,52 @@ bool limits_homming_axis(int axis) {
 }
 
 // Home all axes on startup
-void limits_home_all(void) {
+bool limits_home_all(void) {
     printf("Homing all axes...\n");
+    bool ok = true;
 
-    // Home Z first (raise up), then X, then Y
-    // Z axis: home to min (raise)
+    // Home Z first (raise up), then X, then Y. Si un eje falla, se detiene
+    // el ciclo para no mover los demas a ciegas.
     if (limits_homming_axis(2)) {
         printf("Z axis homed\n");
     } else {
         printf("Z axis homing failed\n");
+        ok = false;
+    }
+    if (!ok) {
+        stepper_set_enable(false);
+        printf("Homing con errores\n");
+        return false;
     }
 
     // Small delay between axes
     gpio_hal_delay_ms(500);
 
-    // X axis: home to min
     if (limits_homming_axis(0)) {
         printf("X axis homed\n");
     } else {
         printf("X axis homing failed\n");
+        ok = false;
+    }
+    if (!ok) {
+        stepper_set_enable(false);
+        printf("Homing con errores\n");
+        return false;
     }
 
     gpio_hal_delay_ms(500);
 
-    // Y axis: home to min
     if (limits_homming_axis(1)) {
         printf("Y axis homed\n");
     } else {
         printf("Y axis homing failed\n");
+        ok = false;
     }
 
     gcode_sync_position();
     stepper_set_enable(false);   // liberar drivers al terminar el homing
-    printf("All axes homed\n");
+    printf(ok ? "All axes homed\n" : "Homing con errores\n");
+    return ok;
 }
 
 // Get homing state

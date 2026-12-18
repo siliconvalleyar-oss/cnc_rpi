@@ -55,15 +55,19 @@ void stepper_relative_z_mm(float mm);
 // Devuelve true si el movimiento termino completo, false si lo detuvo un limite.
 bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min);
 
-// Movimiento relativo de un eje SIN limites de software NI parada por limite
-// (para homing/jog interno).
-void stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min);
+// Movimiento relativo de un eje SIN limites de software. Revisa el estop y el
+// final de carrera hacia el que avanza en cada paso; si se activa, se detiene
+// y marca *error = true. Devuelve false si se detuvo por error.
+bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
+                         bool* error = nullptr);
 
-// Movimiento relativo de un eje que se detiene en el paso exacto en que el
-// final de carrera del sentido de avance se activa (para homing suave).
-// Devuelve true si se detuvo por el limite; moved_mm recibe lo recorrido.
+// Movimiento relativo de un eje que revisa los finales en cada paso y se
+// detiene en cuanto se activa el final del sentido de avance (para homing).
+// Devuelve true si se detuvo por el limite esperado; moved_mm recibe lo
+// recorrido. Si se activa el final opuesto o el estop, devuelve false y
+// marca *error = true.
 bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
-                                  float* moved_mm);
+                                  float* moved_mm, bool* error = nullptr);
 
 // Sonda: true si la entrada de sonda (probe_pin) esta activa.
 bool stepper_probe_triggered(void);

@@ -60,6 +60,10 @@ bool limits_max_triggered(int axis);
 // Check if any limit triggered on any axis
 bool limits_any_triggered(void);
 
+// Lee una vez los dos finales de un eje. Devuelve true si cualquiera esta
+// activo; min_t/max_t reciben el estado de cada uno.
+bool limits_axis_triggered(int axis, bool* min_t, bool* max_t);
+
 // Get limit config
 LimitConfig limits_get_config(int axis);
 
@@ -72,7 +76,8 @@ void limits_set_config(int axis, int gpio_min, int gpio_max,
 bool limits_homming_axis(int axis);
 
 // Home all axes on startup (respects AUTO_HOME_ON_START config)
-void limits_home_all(void);
+// Devuelve true si los tres ejes terminaron el homing sin error.
+bool limits_home_all(void);
 
 // Get homing state
 HomingState limits_get_homing_state(void);
