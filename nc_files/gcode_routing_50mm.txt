@@ -1,0 +1,64 @@
+;=========================================
+; PCB ROUTING 50mm x 50mm - XY ONLY
+;=========================================
+; ARCHIVO COMPATIBLE CON OPCION 7 SIN ERRORES
+; Sin comandos M6 (sin pausas de cambio de herramienta)
+; Sin movimientos Z que causen errores de soft limits
+; Diseño: Contorno y pattern de routing para PCB 50x50mm
+;-------------------------------------------------
+; EJECUTAR: Opcion 7 -> Seleccionar este archivo
+; Este archivo solo usa movimientos X e Y.
+; Para cortes con profundidad, hacer homing primero (opcion 2)
+; y fijar origen (opcion 5).
+;-------------------------------------------------
+; Maquina: CNC Controller RPi
+; Unidades: mm (G21)
+; Posicionamiento: Absolute (G90)
+;-------------------------------------------------
+G90                              ; Absolute positioning
+G21                              ; Set units to mm
+M3 S600                          ; Spindle on (600 RPM)
+G0 Z5                            ; Retract to safe height
+
+;=== CONTORNO DEL PCB 50x50mm ===
+; Contorno rectangular de 50mm x 50mm
+; Using 1.0mm tool for cutting outline
+
+G0 X22.0 Y22.0                   ; Start at lower-left corner
+G1 X40.0 Y22.0 F1000             ; Cut bottom edge
+G1 X40.0 Y40.0 F1000             ; Cut right edge
+G1 X22.0 Y40.0 F1000             ; Cut top edge
+G1 X22.0 Y22.0 F1000             ; Cut left edge (closes rectangle)
+
+;=== PATTERN DE RUTING (ejemplos) ===
+; Some routing patterns inside the PCB area
+
+G0 X25.0 Y25.0                   ; Center area
+G1 X25.0 Y35.0 F1000             ; Vertical line
+G1 X35.0 Y35.0 F1000             ; Horizontal line
+G1 X35.0 Y25.0 F1000             ; Close rectangle
+G1 X25.0 Y25.0 F1000             ; Back to center
+
+G0 X23.0 Y23.0
+G1 X37.0 Y23.0 F1000             ; More routing
+G1 X37.0 Y37.0 F1000
+G1 X23.0 Y37.0 F1000
+G1 X23.0 Y23.0 F1000
+
+;=== Fixation holes (outline only, no Z depth) ===
+G0 X24.0 Y24.0
+G1 X38.0 Y24.0 F1000
+G1 X38.0 Y38.0 F1000
+G1 X24.0 Y38.0 F1000
+G1 X24.0 Y24.0 F1000
+
+G0 X30.0 Y30.0
+G1 X42.0 Y30.0 F1000
+G1 X42.0 Y42.0 F1000
+G1 X30.0 Y42.0 F1000
+G1 X30.0 Y30.0 F1000
+
+; Finish
+G0 X0 Y0
+M5 S0                              ; Spindle off
+M30                                ; Program end

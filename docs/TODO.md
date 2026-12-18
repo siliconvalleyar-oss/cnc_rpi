@@ -24,7 +24,7 @@ No hay Raspberry Pi/CNC en el entorno de desarrollo. Probar en la máquina:
 
 Estado actual: G0/G1/G2/G3, G4, G17–G19, G20/G21, G28, G30/G30.1, G38.2–G38.5,
 G40/G43.1/G49/G61/G64/G80–G83, G90/G91, G92/G92.1, G94, G98/G99, G53–G59,
-G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
+G54.1 P0–P20, G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M61/M84/M98/M99/M114.
 
 - [x] **[P1]** `G49` / `G43.1` (offset de longitud de herramienta). Implementado en
   `src/gcode.cpp`: `WPos = MPos - G5x - G92 - TLO`; `G43.1 Z<offset>` y `G49`.
@@ -36,7 +36,11 @@ G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M84/M114.
 - [x] **[P2]** `G90.1` / `G91.1` (centro de arco I/J/K absoluto/incremental).
   `G93`/`G95` devuelven error claro (solo G94).
 - [ ] **[P2]** `M62`–`M65` (salidas digitales auxiliares configurables) si se agrega hardware.
-- [ ] **[P3]** Subprogramas `M98`/`M99`, bucles O-word y variables.
+- [x] **[P2]** Subprogramas `M98 P<n> [L<reps>]` / `M99`: rutinas `O<n> SUB` … `O<n> ENDSUB`
+  en el mismo archivo o archivo `<n>.nc`; `M99` regresa. Incluye `M61` (herramienta
+  sin pausa) y límite de 79 caracteres por línea (GRBL).
+  - Pendiente: bucles O-word (`IF/ELSE/ENDIF`) y variables `#` con expresiones.
+- [x] **[P2]** `G54.1 P0–P20` (offsets de trabajo paramétricos), guardados en `wcs.conf`.
 - [ ] **[P3]** `M56` (parking) y `M56 P1` (estacionar/depositar).
 
 ## 3. Movimiento y seguridad (P2)

@@ -143,7 +143,9 @@ static void show_status(void) {
     printf("Posicion maquina (MPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
     printf("Posicion trabajo (WPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", wp[0], wp[1], wp[2]);
     printf("Homing: %s\n", limits_are_all_homed() ? "completo" : "pendiente");
-    printf("Origen activo: G%d\n", gcode_get_active_wcs());
+    char wname[24];
+    gcode_wcs_format(gcode_get_active_wcs(), wname, sizeof wname);
+    printf("Origen activo: %s\n", wname);
     printf("Paro de emergencia: %s\n",
            cnf.estop_pin < 0 ? "sin configurar" :
            (stepper_estop_triggered() ? "ACTIVADO" : "ok"));
@@ -285,6 +287,8 @@ static void action_run_file(void) {
 
 static void action_wcs(void) {
     int active = gcode_get_active_wcs();
+    char wname[24];
+    gcode_wcs_format(active, wname, sizeof wname);
     printf("\n--- ORIGENES DE TRABAJO (G54-G59) ---\n");
     for (int cs = 54; cs <= 59; cs++) {
         float o[3];
@@ -292,9 +296,10 @@ static void action_wcs(void) {
         printf(" %s G%d: X=%.3f Y=%.3f Z=%.3f\n", cs == active ? "*" : " ", cs,
                o[0], o[1], o[2]);
     }
+    printf(" Origen activo: %s\n", wname);
     printf(" 1-6) Activar G54..G59\n");
     printf(" 7) Fijar origen de trabajo en la posicion actual\n");
-    printf(" 8) Editar offset del origen activo (G%d)\n", active);
+    printf(" 8) Editar offset del origen activo (%s)\n", wname);
     printf(" 0) Volver\n");
     int opt = ask_int("Opcion: ", 0);
     if (opt >= 1 && opt <= 6) {
@@ -302,13 +307,19 @@ static void action_wcs(void) {
         snprintf(cmd, sizeof(cmd), "G%d", 53 + opt);
         if (gcode_exec_line(cmd)) {
             sync_parser_to_stepper();
-            printf("Origen activo: G%d\n", gcode_get_active_wcs());
+            gcode_wcs_format(gcode_get_active_wcs(), wname, sizeof wname);
+            printf("Origen activo: %s\n", wname);
         }
     } else if (opt == 7) {
         gcode_set_origin_here();
         sync_parser_to_stepper();
-        printf("Origen de trabajo fijado en G%d.\n", gcode_get_active_wcs());
+        gcode_wcs_format(gcode_get_active_wcs(), wname, sizeof wname);
+        printf("Origen de trabajo fijado en %s.\n", wname);
     } else if (opt == 8) {
+        if (active < 54 || active > 59) {
+            printf("Edicion de offset solo para G54..G59 (activo: %s).\n", wname);
+            return;
+        }
         float o[3];
         gcode_get_wcs(active, o);
         char buf[64];
@@ -326,7 +337,7 @@ static void action_wcs(void) {
                  active - 53, o[0], o[1], o[2]);
         if (gcode_exec_line(cmd)) {
             sync_parser_to_stepper();
-            printf("Offset G%d actualizado.\n", active);
+            printf("Offset %s actualizado.\n", wname);
         }
     }
     app_refresh_display();

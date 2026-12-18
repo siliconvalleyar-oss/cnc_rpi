@@ -1,0 +1,101 @@
+;=========================================
+; PCB DRILLING 50mm x 50mm (FR4 1.6mm)
+;=========================================
+; INSTRUCCIONES PARA EJECUTAR EN EL MENU OPTION 7:
+; -------------------------------------------------
+; 1) PRIMERO: Ejecute la opcion "2) Home todos los ejes" 
+;    para homing de X, Y, Z. Esto fija Z=0 en la posicion MAX (arriba).
+; 2) Opcional: Ejecute la opcion "5) Fijar origen de trabajo"
+;    para fijar Z=0 en la superficie de la pieza.
+; 3) Luego ejecute este archivo con la opcion 7.
+;
+; El archivo usa broca de 0.8mm, sin cambios de herramienta M6.
+;-------------------------------------------------
+; Maquina: CNC Controller RPi
+; Unidades: mm (G21)
+; Posicionamiento: Absolute (G90)
+;-------------------------------------------------
+G90                              ; Absolute positioning
+G21                              ; Set units to mm
+M3 S600                          ; Spindle on (600 RPM)
+G0 Z5                            ; Retract to safe height
+; Verificar que Z=5mm o haber hecho homing previo.
+; Si ya hizo homing y origen (opcion 5), Z0 ya esta en la superficie.
+
+;=== GRID DE HOLES 4x4 para PCB 50x50mm ===
+; Holes: 0.8mm diameter
+; Pitch: 3.0mm
+; Area: centro de la placa de 50x50mm
+
+; Row 1 (Y=22,28,34,40 mm desde el origen)
+G0 X22.0 Y22.0
+G1 Z-2.0 F30                     ; Drill to 2mm depth
+G0 Z5                            ; Retract
+
+G0 X28.0 Y22.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X34.0 Y22.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X40.0 Y22.0
+G1 Z-2.0 F30
+G0 Z5
+
+; Row 2
+G0 X22.0 Y28.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X28.0 Y28.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X34.0 Y28.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X40.0 Y28.0
+G1 Z-2.0 F30
+G0 Z5
+
+; Row 3
+G0 X22.0 Y34.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X28.0 Y34.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X34.0 Y34.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X40.0 Y34.0
+G1 Z-2.0 F30
+G0 Z5
+
+; Row 4
+G0 X22.0 Y40.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X28.0 Y40.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X34.0 Y40.0
+G1 Z-2.0 F30
+G0 Z5
+
+G0 X40.0 Y40.0
+G1 Z-2.0 F30
+G0 Z5
+
+; Finish
+G0 X0 Y0
+M5 S0                              ; Spindle off
+M30                                ; Program end

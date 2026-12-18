@@ -13,19 +13,21 @@
 #include <unistd.h>
 #include <string>
 #include <vector>
+#include <map>
+#include <fstream>
 
 // Interprete G-code (RS274/NGC basico) para 3 ejes, basado en la semantica
 // de grblHAL (ver docs/LEARNINGS.md).
 // Soportado: G0 G1 G2 G3 G4 G17-19 G20 G21 G28 G30/G30.1 G38.2-38.5 G43.1/G49
-//            G53 G54-59 G80-83 G90 G91 G92 G92.1 G94 G98 G99
+//            G53 G54-59 G54.1 G80-83 G90 G91 G92 G92.1 G94 G98 G99
 //            (no-op: G40 G61 G64 G91.1)
-//            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M18 M30 M84 M114
+//            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M18 M30 M61 M84 M98 M99 M114
 // No soportado (se informa como error): G43/G43.2 (sin tabla de herramientas),
 //            G93/G95, G90.1.
 
 namespace {
 
-enum LineResult { LR_OK, LR_END, LR_ERR, LR_STOP };
+enum LineResult { LR_OK, LR_END, LR_ERR, LR_STOP, LR_RET };
 enum Res { RS_OK, RS_STOP, RS_ERR };
 
 struct Modal {
@@ -39,7 +41,7 @@ struct Modal {
     int  spindle = 0;                  // 0 off, 3 cw, 4 ccw
     bool coolant = false;
     int  tool = 0, loaded_tool = -1;
-    double g5x[6][3] = {};
+    double g5x[6 + 21][3] = {};        // G54..G59 + G54.1 P0..P20
     double g92[3] = {0, 0, 0};
     double tlo[3] = {0, 0, 0};         // offset de longitud de herramienta (G43.1)
     double g30[3] = {0, 0, 0};         // posicion segura secundaria (G30/G30.1)
@@ -51,6 +53,15 @@ struct Modal {
 Modal M;
 int g_line = 0;
 bool g_stop = false;
+
+// Señales de subprogramas M98/M99 entre el interprete y el ejecutor de archivo.
+bool g_sub_return = false;
+bool g_pending_call = false;
+int g_call_p = 0;
+long g_call_l = 1;
+
+constexpr int WCS_G54_1_COUNT = 21;    // G54.1 P0..P20
+constexpr int WCS_G54_1_BASE = 100;    // M.cs = 100 + P para G54.1
 
 // Progreso de ejecucion (leido por el hilo del OLED).
 volatile bool g_running = false;
@@ -70,8 +81,16 @@ struct Words {
 inline bool H(const Words& w, char c) { return w.has[c - 'A']; }
 inline double V(const Words& w, char c) { return w.v[c - 'A']; }
 
+// Indice de la cuenta de trabajo activa en M.g5x[].
+int wcs_index(void) {
+    if (M.cs >= 54 && M.cs <= 59) return M.cs - 54;
+    if (M.cs >= WCS_G54_1_BASE && M.cs < WCS_G54_1_BASE + WCS_G54_1_COUNT)
+        return 6 + (M.cs - WCS_G54_1_BASE);
+    return 0;
+}
+
 // Offset total activo: WPos = MPos - g5x - g92 - TLO (igual que grblHAL).
-double wco(int a) { return M.g5x[M.cs - 54][a] + M.g92[a] + M.tlo[a]; }
+double wco(int a) { return M.g5x[wcs_index()][a] + M.g92[a] + M.tlo[a]; }
 
 // Persistencia de cuentas de trabajo G54..G59 en wcs.conf (como grblHAL las
 // guarda en EEPROM; aqui en un archivo junto a cnc.conf).
@@ -82,6 +101,9 @@ void wcs_save(void) {
     for (int i = 0; i < 6; i++)
         fprintf(f, "G%d %.6f %.6f %.6f\n", 54 + i,
                 M.g5x[i][0], M.g5x[i][1], M.g5x[i][2]);
+    for (int p = 0; p < WCS_G54_1_COUNT; p++)
+        fprintf(f, "G54.1 P%d %.6f %.6f %.6f\n", p,
+                M.g5x[6 + p][0], M.g5x[6 + p][1], M.g5x[6 + p][2]);
     fprintf(f, "G30 %.6f %.6f %.6f\n", M.g30[0], M.g30[1], M.g30[2]);
     fclose(f);
 }
@@ -94,8 +116,18 @@ void wcs_load(void) {
         if (line[0] == '#' || line[0] == '\n') continue;
         char name[16];
         double x, y, z;
-        if (sscanf(line, "%15s %lf %lf %lf", name, &x, &y, &z) != 4) continue;
+        if (sscanf(line, "%15s", name) != 1) continue;
         if (name[0] != 'G') continue;
+        if (strcmp(name, "G54.1") == 0) {
+            int p = -1;
+            if (sscanf(line, "%*s P%d %lf %lf %lf", &p, &x, &y, &z) != 4) continue;
+            if (p < 0 || p >= WCS_G54_1_COUNT) continue;
+            M.g5x[6 + p][0] = x;
+            M.g5x[6 + p][1] = y;
+            M.g5x[6 + p][2] = z;
+            continue;
+        }
+        if (sscanf(line, "%*s %lf %lf %lf", &x, &y, &z) != 3) continue;
         int cs = atoi(name + 1);
         if (cs == 30) {
             M.g30[0] = x;
@@ -475,6 +507,7 @@ LineResult to_lr(Res r) { return r == RS_OK ? LR_OK : (r == RS_STOP ? LR_STOP : 
 LineResult exec_words(const Words& w) {
     bool g53 = false, g4 = false, g28 = false, g92 = false, g921 = false;
     bool g10 = false;
+    bool g541 = false;
     bool goto_g30 = false, set_g30 = false;
     int tlo_mode = 0;              // 0 ninguno, -1 G49, +1 G43.1
     int probe_cmd = 0;
@@ -496,6 +529,7 @@ LineResult exec_words(const Words& w) {
             case 530: g53 = true; break;
             case 540: case 550: case 560: case 570: case 580: case 590:
                 M.cs = g / 10; break;
+            case 541: g541 = true; break;
             case 900: M.absolute = true; break;
             case 910: M.absolute = false; break;
             case 920: g92 = true; break;
@@ -515,6 +549,14 @@ LineResult exec_words(const Words& w) {
         }
     }
     const double unit = M.metric ? 1.0 : 25.4;
+
+    // G54.1 P<n>: cuenta de trabajo parametrica (P0..P20).
+    if (g541) {
+        int P = H(w, 'P') ? (int)lround(V(w, 'P')) : 0;
+        if (P < 0 || P >= WCS_G54_1_COUNT)
+            return fail("G54.1: P debe estar entre 0 y %d", WCS_G54_1_COUNT - 1);
+        M.cs = WCS_G54_1_BASE + P;
+    }
 
     if (H(w, 'F')) {
         if (V(w, 'F') <= 0) return fail("F invalido");
@@ -544,13 +586,16 @@ LineResult exec_words(const Words& w) {
     }
 
     // M-codes: clasificar
-    bool m6 = false, m_sp = false, m_cl = false;
+    bool m6 = false, m61 = false, m98 = false, m99 = false, m_sp = false, m_cl = false;
     int sp = 0;
     bool cl = false;
     std::vector<int> post;
     for (int m : w.m) {
         switch (m) {
             case 6: m6 = true; break;
+            case 61: m61 = true; break;
+            case 98: m98 = true; break;
+            case 99: m99 = true; break;
             case 3: case 4: m_sp = true; sp = m; break;
             case 5: m_sp = true; sp = 0; break;
             case 7: case 8: case 10: m_cl = true; cl = true; break;
@@ -559,6 +604,22 @@ LineResult exec_words(const Words& w) {
                 post.push_back(m); break;
             default: return fail("M%d no soportado", m);
         }
+    }
+
+    // M98 P<n> [L<reps>]: llama a subprograma (O<n> SUB en el archivo o
+    // archivo <n>.nc). M99: regresa del subprograma.
+    if (m98) {
+        if (!H(w, 'P') || V(w, 'P') < 0) return fail("M98 requiere P<subprograma>");
+        long reps = H(w, 'L') ? (long)lround(V(w, 'L')) : 1;
+        if (reps < 1) return fail("M98: L debe ser >= 1");
+        g_call_p = (int)lround(V(w, 'P'));
+        g_call_l = reps;
+        g_pending_call = true;
+        return LR_OK;
+    }
+    if (m99) {
+        g_sub_return = true;
+        return LR_OK;
     }
 
     Res r = RS_OK;
@@ -571,6 +632,10 @@ LineResult exec_words(const Words& w) {
             if (!wait_user(b)) return LR_STOP;
             M.loaded_tool = M.tool;
         }
+    }
+    if (m61) {
+        M.loaded_tool = M.tool;
+        printf("M61: herramienta T%d seleccionada (sin pausa)\n", M.tool);
     }
     if (m_sp) {
         M.spindle = sp;
@@ -757,6 +822,180 @@ LineResult exec_text(const char* line) {
     return exec_words(w);
 }
 
+// ------------------------- subprogramas M98/M99 ------------------------------
+constexpr int MAX_SUB_DEPTH = 16;
+
+struct FileRun {
+    std::string path;
+    std::vector<std::string> lines;
+    std::map<int, std::pair<int, int>> subs;   // O<num> SUB -> [inicio, fin)
+};
+
+// Quita comentarios y espacios y pasa a mayusculas.
+std::string clean_line(const std::string& raw) {
+    std::string s;
+    for (size_t i = 0; i < raw.size(); i++) {
+        char c = raw[i];
+        if (c == ';') break;
+        if (c == '(') {
+            while (i < raw.size() && raw[i] != ')') i++;
+            continue;
+        }
+        if (isspace((unsigned char)c)) continue;
+        s += (char)toupper((unsigned char)c);
+    }
+    return s;
+}
+
+// Detecta una linea O<num> SUB / O<num> ENDSUB.
+bool parse_oword_line(const std::string& raw, int* num, std::string* kw) {
+    std::string s = clean_line(raw);
+    if (s.empty() || s[0] != 'O') return false;
+    size_t i = 1;
+    while (i < s.size() && isdigit((unsigned char)s[i])) i++;
+    if (i == 1) return false;
+    *num = atoi(s.substr(1, i - 1).c_str());
+    *kw = s.substr(i);
+    return true;
+}
+
+bool load_file_run(const char* filename, FileRun& fr) {
+    std::ifstream in(filename);
+    if (!in) return false;
+    fr.path = filename;
+    fr.lines.clear();
+    fr.subs.clear();
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        fr.lines.push_back(line);
+    }
+    // Buscar definiciones O<num> SUB ... O<num> ENDSUB.
+    bool open = false;
+    int open_num = 0, open_line = 0;
+    for (size_t i = 0; i < fr.lines.size(); i++) {
+        int num = 0;
+        std::string kw;
+        if (!parse_oword_line(fr.lines[i], &num, &kw)) continue;
+        if (kw == "SUB") {
+            if (open) {
+                fail("O%d SUB dentro de O%d SUB (no se permite anidar)", num, open_num);
+                return false;
+            }
+            if (fr.subs.count(num)) {
+                fail("O%d SUB duplicado", num);
+                return false;
+            }
+            open = true;
+            open_num = num;
+            open_line = (int)i + 1;
+        } else if (kw == "ENDSUB") {
+            if (!open || num != open_num) {
+                fail("O%d ENDSUB sin SUB correspondiente", num);
+                return false;
+            }
+            fr.subs[num] = { open_line, (int)i };
+            open = false;
+        }
+    }
+    if (open) {
+        fail("O%d SUB sin ENDSUB", open_num);
+        return false;
+    }
+    return true;
+}
+
+// Busca el archivo de un subprograma M98 P<n>.
+std::string resolve_sub_file(const std::string& current, int p) {
+    std::string base;
+    size_t slash = current.find_last_of('/');
+    if (slash != std::string::npos) base = current.substr(0, slash + 1);
+    std::string num = std::to_string(p);
+    std::string dir = cnf.gcode_dir;
+    if (!dir.empty() && dir.back() != '/') dir += '/';
+    std::string cand[8];
+    cand[0] = base + num + ".nc";
+    cand[1] = base + "O" + num + ".nc";
+    cand[2] = base + num;
+    cand[3] = dir + num + ".nc";
+    cand[4] = dir + "O" + num + ".nc";
+    cand[5] = num + ".nc";
+    cand[6] = "O" + num + ".nc";
+    cand[7] = num;
+    for (int i = 0; i < 8; i++) {
+        FILE* f = fopen(cand[i].c_str(), "r");
+        if (f) { fclose(f); return cand[i]; }
+    }
+    return "";
+}
+
+LineResult exec_range(FileRun& fr, int start, int end, int depth);
+LineResult run_program_file(const char* filename, int depth);
+
+LineResult exec_range(FileRun& fr, int start, int end, int depth) {
+    for (int i = start; i < end; i++) {
+        g_line++;
+        int ctrl = console_control_check();
+        if (ctrl < 0 || g_stop) return LR_STOP;
+        if (stepper_estop_triggered()) {
+            printf("*** PARO DE EMERGENCIA en la linea %d\n", g_line);
+            return LR_STOP;
+        }
+        if ((g_line % 50) == 0) gcode_report_status();
+        const std::string& raw = fr.lines[i];
+        int onum = 0;
+        std::string okw;
+        if (parse_oword_line(raw, &onum, &okw)) {
+            if (okw == "SUB") {
+                auto it = fr.subs.find(onum);
+                if (it == fr.subs.end()) return fail("O%d: falta ENDSUB", onum);
+                i = it->second.second;      // saltar hasta la linea ENDSUB
+                continue;
+            }
+            if (okw == "ENDSUB") return fail("O%d ENDSUB inesperado", onum);
+            return fail("O%d: palabra O no soportada (use SUB/ENDSUB)", onum);
+        }
+        if (raw.size() > 79) return fail("linea de mas de 79 caracteres (limite GRBL)");
+        LineResult r = exec_text(raw.c_str());
+        if (r == LR_ERR || r == LR_STOP) return r;
+        if (g_sub_return) {
+            g_sub_return = false;
+            if (depth == 0) return fail("M99 fuera de subprograma");
+            return (r == LR_END) ? LR_END : LR_RET;
+        }
+        if (g_pending_call) {
+            g_pending_call = false;
+            int p = g_call_p;
+            long reps = g_call_l;
+            if (r != LR_OK) return r;
+            if (depth >= MAX_SUB_DEPTH) return fail("M98: recursion demasiado profunda");
+            LineResult cr = LR_OK;
+            for (long k = 0; k < reps && cr == LR_OK; k++) {
+                auto it = fr.subs.find(p);
+                if (it != fr.subs.end()) {
+                    cr = exec_range(fr, it->second.first, it->second.second, depth + 1);
+                } else {
+                    std::string pf = resolve_sub_file(fr.path, p);
+                    if (pf.empty()) return fail("M98 P%d: subprograma no encontrado", p);
+                    cr = run_program_file(pf.c_str(), depth + 1);
+                }
+                if (cr == LR_RET) cr = LR_OK;
+            }
+            if (cr != LR_OK) return cr;
+            continue;
+        }
+        if (r == LR_END) return LR_END;
+    }
+    return LR_OK;
+}
+
+LineResult run_program_file(const char* filename, int depth) {
+    FileRun fr;
+    if (!load_file_run(filename, fr))
+        return fail("No se pudo abrir/cargar archivo %s", filename);
+    return exec_range(fr, 0, (int)fr.lines.size(), depth);
+}
+
 } // namespace
 
 // ============================== API publica ==================================
@@ -837,7 +1076,7 @@ void gcode_set_origin_here(void) {
     for (int a = 0; a < 3; a++) {
         // WPos = MPos - G5x - G92 - TLO = 0 -> G5x = MPos - TLO (con G92 = 0)
         M.g92[a] = 0;
-        M.g5x[M.cs - 54][a] = M.pos[a] - M.tlo[a];
+        M.g5x[wcs_index()][a] = M.pos[a] - M.tlo[a];
     }
     wcs_save();
 }
@@ -850,10 +1089,10 @@ void gcode_set_origin_after_home(void) {
     gcode_sync_position();
     for (int a = 0; a < 2; a++) {
         M.g92[a] = 0;
-        M.g5x[M.cs - 54][a] = M.pos[a] - M.tlo[a];
+        M.g5x[wcs_index()][a] = M.pos[a] - M.tlo[a];
     }
     M.g92[2] = 0;
-    M.g5x[M.cs - 54][2] = 0;
+    M.g5x[wcs_index()][2] = 0;
     wcs_save();
 }
 
@@ -904,8 +1143,20 @@ GcodeProgress gcode_parser_get_progress(void) {
 
 void gcode_get_wcs(int cs, float out[3]) {
     if (!out) return;
-    if (cs < 54 || cs > 59) { out[0] = out[1] = out[2] = 0.0f; return; }
-    for (int a = 0; a < 3; a++) out[a] = (float)M.g5x[cs - 54][a];
+    int idx = -1;
+    if (cs >= 54 && cs <= 59) idx = cs - 54;
+    else if (cs >= WCS_G54_1_BASE && cs < WCS_G54_1_BASE + WCS_G54_1_COUNT)
+        idx = 6 + (cs - WCS_G54_1_BASE);
+    if (idx < 0) { out[0] = out[1] = out[2] = 0.0f; return; }
+    for (int a = 0; a < 3; a++) out[a] = (float)M.g5x[idx][a];
+}
+
+void gcode_wcs_format(int cs, char* out, int n) {
+    if (!out || n <= 0) return;
+    if (cs >= 54 && cs <= 59) snprintf(out, (size_t)n, "G%d", cs);
+    else if (cs >= WCS_G54_1_BASE && cs < WCS_G54_1_BASE + WCS_G54_1_COUNT)
+        snprintf(out, (size_t)n, "G54.1 P%d", cs - WCS_G54_1_BASE);
+    else snprintf(out, (size_t)n, "G?");
 }
 
 int gcode_get_active_wcs(void) {
@@ -915,9 +1166,21 @@ int gcode_get_active_wcs(void) {
 bool gcode_exec_line(const char* line) {
     g_line = 0;
     g_stop = false;
-    bool ok = exec_text(line) != LR_ERR;
+    g_sub_return = false;
+    g_pending_call = false;
+    LineResult r = exec_text(line);
+    if (g_sub_return) {
+        g_sub_return = false;
+        fail("M99 fuera de subprograma");
+        r = LR_ERR;
+    }
+    if (g_pending_call) {
+        g_pending_call = false;
+        fail("M98 solo funciona dentro de un archivo G-code");
+        r = LR_ERR;
+    }
     stepper_set_enable(false);
-    return ok;
+    return r != LR_ERR;
 }
 
 bool gcode_parser_process_file(const char* filename) {
@@ -926,21 +1189,18 @@ bool gcode_parser_process_file(const char* filename) {
         printf("Haga HOME primero (require_homing=1 en cnc.conf)\n");
         return false;
     }
-    FILE* f = fopen(filename, "r");
-    if (!f) {
+    FILE* chk = fopen(filename, "r");
+    if (!chk) {
         printf("Error: Cannot open file %s\n", filename);
         return false;
     }
+    fclose(chk);
     printf("Processing file: %s\n", filename);
     printf("Controles durante la ejecucion: 'p'=pausar, 'q'=detener\n");
 
-    // Contar lineas para estimar el tiempo restante.
-    int total_lines = 0;
-    {
-        char tmp[512];
-        while (fgets(tmp, sizeof tmp, f)) total_lines++;
-        rewind(f);
-    }
+    FileRun fr;
+    if (!load_file_run(filename, fr)) return false;
+    int total_lines = (int)fr.lines.size();
 
     stepper_set_enable(true);
     modal_reset();
@@ -948,39 +1208,22 @@ bool gcode_parser_process_file(const char* filename) {
     spindle_apply(false);
     M.spindle = 0;
 
-    char buf[512];
-    bool completed = false, stopped = false, had_error = false;
     g_stop = false;
     g_line = 0;
     g_running = true;
     g_paused = false;
+    g_sub_return = false;
+    g_pending_call = false;
     g_total_lines = total_lines;
     g_start_ns = gpio_hal_time_ns();
     snprintf(g_file_name, sizeof g_file_name, "%s", filename);
-    while (fgets(buf, sizeof buf, f)) {
-        g_line++;
-        int ctrl = console_control_check();
-        if (ctrl < 0) { stopped = true; break; }
-        if (stepper_estop_triggered()) {
-            printf("*** PARO DE EMERGENCIA en la linea %d\n", g_line);
-            stopped = true;
-            break;
-        }
-        if ((g_line % 50) == 0) gcode_report_status();
-        size_t n = strlen(buf);
-        if (n == sizeof(buf) - 1 && buf[n - 1] != '\n' && !feof(f)) {
-            fail("linea demasiado larga");
-            had_error = true;
-            break;
-        }
-        LineResult r = exec_text(buf);
-        if (r == LR_ERR) { had_error = true; break; }
-        if (r == LR_STOP) { stopped = true; break; }
-        if (r == LR_END) { completed = true; break; }
-    }
-    if (!completed && !stopped && !had_error && !ferror(f)) completed = true;
 
-    fclose(f);
+    LineResult r = exec_range(fr, 0, total_lines, 0);
+    bool completed = (r == LR_OK || r == LR_END);
+    bool stopped = (r == LR_STOP);
+    bool had_error = (r == LR_ERR);
+    if (!completed && !stopped && !had_error) completed = true;
+
     gcode_parser_shutdown();
     gcode_sync_position();
     g_running = false;

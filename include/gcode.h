@@ -65,8 +65,10 @@ typedef struct {
 } GcodeProgress;
 GcodeProgress gcode_parser_get_progress(void);
 
-// Origenes de trabajo G54..G59 (cs = 54..59).
+// Origenes de trabajo G54..G59 (cs = 54..59) y G54.1 P0..P20 (cs = 100+P).
 void gcode_get_wcs(int cs, float out[3]);
 int gcode_get_active_wcs(void);
+// Formatea la cuenta activa como texto: "G54" o "G54.1 P3".
+void gcode_wcs_format(int cs, char* out, int n);
 
 #endif // _GCODE_H_

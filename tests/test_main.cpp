@@ -368,6 +368,99 @@ static void test_probe(void) {
     reset_all();
 }
 
+static void test_new_features(void) {
+    // M61: selecciona herramienta sin pausa (no bloquea esperando Enter).
+    reset_all();
+    CHECK(gcode_exec_line("T2"));
+    CHECK(gcode_exec_line("M61"));
+
+    // G54.1 P<n>: cuenta de trabajo parametrica y formato.
+    CHECK(gcode_exec_line("G54.1 P3"));
+    CHECK(gcode_get_active_wcs() == 103);
+    char name[24];
+    gcode_wcs_format(gcode_get_active_wcs(), name, sizeof name);
+    CHECK(strcmp(name, "G54.1 P3") == 0);
+    CHECK(gcode_exec_line("G54.1 P21") == false);
+    CHECK(gcode_exec_line("G54"));
+    CHECK(gcode_get_active_wcs() == 54);
+    gcode_wcs_format(54, name, sizeof name);
+    CHECK(strcmp(name, "G54") == 0);
+
+    // M98/M99 fuera de archivo: error claro.
+    CHECK(gcode_exec_line("M98 P100") == false);
+    CHECK(gcode_exec_line("M99") == false);
+
+    // M98/M99 con subrutina O100 en el mismo archivo (L3 -> 3 mm en X).
+    reset_all();
+    FILE* f = fopen("sub.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nG90\nG54\nO100 SUB\nG91\nG0 X1\nG90\nM99\nO100 ENDSUB\n"
+              "M98 P100 L3\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("sub.nc") == true);
+    float x = 0, y = 0, z = 0;
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 3.0, 0.05);
+
+    // M98 P<n> llama a archivo <n>.nc en el mismo directorio.
+    reset_all();
+    f = fopen("200.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G91\nG0 Y2\nG90\nM99\n", f);
+        fclose(f);
+    }
+    f = fopen("main.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nG90\nG54\nM98 P200 L2\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("main.nc") == true);
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(y, 4.0, 0.05);
+
+    // Subprograma inexistente: error.
+    reset_all();
+    f = fopen("badsub.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nM98 P999\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("badsub.nc") == false);
+
+    // M99 en nivel principal: error.
+    reset_all();
+    f = fopen("m99.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\nM99\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("m99.nc") == false);
+
+    // Limite de 79 caracteres por linea (GRBL).
+    reset_all();
+    f = fopen("long.nc", "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs("G21\n;1234567890123456789012345678901234567890123456789012345678901234567890123456789\n", f);
+        fclose(f);
+    }
+    CHECK(gcode_parser_process_file("long.nc") == false);
+
+    remove("sub.nc");
+    remove("200.nc");
+    remove("main.nc");
+    remove("badsub.nc");
+    remove("m99.nc");
+    remove("long.nc");
+    reset_all();
+}
+
 static void test_process_file(void) {
     reset_all();
     FILE* f = fopen("ok.nc", "w");
@@ -429,6 +522,7 @@ int main(void) {
     test_parser_arcs();
     test_parser_canned();
     test_probe();
+    test_new_features();
     test_process_file();
 
     remove("wcs.conf");
