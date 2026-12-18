@@ -13,6 +13,12 @@ static HomingState g_homing_state[3] = {HOMING_IDLE, HOMING_IDLE, HOMING_IDLE};
 static bool g_homed[3] = { false, false, false };
 static bool g_all_homed = false;
 
+// Antirrebote: el estado del final cambia solo tras N lecturas seguidas
+// iguales. g_*_cnt > 0 acumula activo, < 0 acumula inactivo.
+#define LIMIT_DEBOUNCE_SAMPLES 2
+static int g_min_cnt[3] = { 0, 0, 0 };
+static int g_max_cnt[3] = { 0, 0, 0 };
+
 // Default homing parameters
 static HomingParams g_homing_defaults[3] = {
     // X axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
@@ -82,6 +88,14 @@ void limits_init(void) {
                (int)g_limits[a].min_active_low, (int)g_limits[a].max_active_low);
     }
     for (int a = 0; a < 3; a++) {
+        g_min_cnt[a] = 0;
+        g_max_cnt[a] = 0;
+        g_limits[a].triggered_min = false;
+        g_limits[a].triggered_max = false;
+    }
+    for (int a = 0; a < 3; a++) {
+        // Leer varias veces para que el antirrebote fije el estado inicial.
+        for (int k = 0; k < LIMIT_DEBOUNCE_SAMPLES; k++) limits_read(a);
         if (g_limits[a].triggered_min || g_limits[a].triggered_max) {
             printf("AVISO: final %c en TRIG en reposo. Con NC el pin debe leer 0 (cerrado a GND).\n"
                    "       Ese sentido de movimiento quedara bloqueado.\n", "XYZ"[a]);
@@ -114,6 +128,24 @@ LimitState limits_read(int axis) {
     // cuyo estado se desconoce. Sin GPIO (pruebas host) no se dispara.
     if (!ok_min) min_triggered = (gpio_hal_fd >= 0);
     if (!ok_max) max_triggered = (gpio_hal_fd >= 0);
+
+    // Antirrebote: cambio de estado solo con lecturas consecutivas iguales.
+    if (min_triggered) {
+        if (g_min_cnt[axis] < 0) g_min_cnt[axis] = 0;
+        if (g_min_cnt[axis] < LIMIT_DEBOUNCE_SAMPLES) g_min_cnt[axis]++;
+    } else {
+        if (g_min_cnt[axis] > 0) g_min_cnt[axis] = 0;
+        if (g_min_cnt[axis] > -LIMIT_DEBOUNCE_SAMPLES) g_min_cnt[axis]--;
+    }
+    if (max_triggered) {
+        if (g_max_cnt[axis] < 0) g_max_cnt[axis] = 0;
+        if (g_max_cnt[axis] < LIMIT_DEBOUNCE_SAMPLES) g_max_cnt[axis]++;
+    } else {
+        if (g_max_cnt[axis] > 0) g_max_cnt[axis] = 0;
+        if (g_max_cnt[axis] > -LIMIT_DEBOUNCE_SAMPLES) g_max_cnt[axis]--;
+    }
+    min_triggered = g_min_cnt[axis] >= LIMIT_DEBOUNCE_SAMPLES;
+    max_triggered = g_max_cnt[axis] >= LIMIT_DEBOUNCE_SAMPLES;
 
     // Update state
     g_limits[axis].state_min = min_triggered ? LIMIT_CLOSED : LIMIT_OPEN;
@@ -177,6 +209,10 @@ void limits_set_config(int axis, int gpio_min, int gpio_max,
     g_limits[axis].gpio_max = gpio_max;
     g_limits[axis].min_active_low = min_active_low;
     g_limits[axis].max_active_low = max_active_low;
+    g_min_cnt[axis] = 0;
+    g_max_cnt[axis] = 0;
+    g_limits[axis].triggered_min = false;
+    g_limits[axis].triggered_max = false;
 
     // Re-initialize GPIO directions
     gpio_hal_set_input_pullup(gpio_min);
@@ -242,8 +278,52 @@ bool limits_homming_axis(int axis) {
         return false;
     }
 
-    // 3) Verificar que el interruptor quedo libre tras el retroceso.
+    // Verificar que el interruptor quedo libre tras el primer retroceso.
     bool min_t = false, max_t = false;
+    limits_axis_triggered(axis, &min_t, &max_t);
+    if (toward_min ? min_t : max_t) {
+        printf("Homing eje %d: ERROR, el final sigue activo tras el retroceso\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
+
+    // 3) Aproximacion lenta (locate) para repetir el disparo con precision.
+    // Recorre como maximo el pull-off mas 2 mm; si no encuentra el final,
+    // se detiene el homing sin empujar el tope.
+    g_homing_state[axis] = HOMING_LOCATE;
+    bool locate_error = false;
+    float locate_dist = params.pull_off_distance + 2.0f;
+    bool located = stepper_move_raw_until_limit(axis, dir * locate_dist,
+                                                params.speed_locate, NULL, &locate_error);
+    if (locate_error) {
+        printf("Homing eje %d: ERROR en aproximacion lenta (final inesperado o estop)\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
+    if (!located) {
+        printf("Homing eje %d: timeout en aproximacion lenta\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
+
+    // 4) Retroceso final (pull-off) para quedar despegado del interruptor.
+    g_homing_state[axis] = HOMING_PULLOFF;
+    pull_error = false;
+    stepper_move_raw_mm(axis, -dir * params.pull_off_distance,
+                        params.speed_locate, &pull_error);
+    if (pull_error) {
+        printf("Homing eje %d: ERROR al retroceder del interruptor\n", axis);
+        g_homing_state[axis] = HOMING_IDLE;
+        stepper_set_enable(false);
+        return false;
+    }
+
+    // 5) Verificar que el interruptor quedo libre tras el retroceso final.
+    min_t = false;
+    max_t = false;
     limits_axis_triggered(axis, &min_t, &max_t);
     if (toward_min ? min_t : max_t) {
         printf("Homing eje %d: ERROR, el final sigue activo tras el retroceso\n", axis);

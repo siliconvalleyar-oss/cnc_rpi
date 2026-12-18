@@ -53,7 +53,9 @@ G54.1 P0–P20, G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M61/M84/M98/M9
   (`gcode_parser_get_progress`, `stepper_actual_feed_mm_min`).
 - [x] **[P2]** Check de consistencia de configuración al cargar `cnc.conf`
   (`config_validate`: pines 0–27, recorridos > 0, pasos/mm > 0, pines duplicados).
-- [ ] **[P3]** Antirrebote (debounce) de finales de carrera y sonda.
+- [x] **[P2]** Homing con aproximacion lenta (locate) tras el pull-off para punto de disparo repetible (`HOMING_LOCATE`).
+- [x] **[P3]** Antirrebote (debounce) de finales de carrera: 2 lecturas consecutivas iguales en `limits_read()`.
+- [ ] **[P3]** Antirrebote (debounce) de la sonda.
 - [ ] **[P3]** Lectura de finales de carrera desde hilo de tiempo real sin latencia en homing.
 
 ## 4. Interfaz y operación (P2/P3)

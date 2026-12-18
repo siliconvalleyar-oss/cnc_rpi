@@ -39,7 +39,7 @@ static HomingParams g_homing_defaults[3] = {
 
 ## Homing Sequence Per Axis
 
-The function `limits_homming_axis(int axis)` (cnc_limits.cpp:191-273) implements a 3-step homing procedure:
+The function `limits_homming_axis(int axis)` (cnc_limits.cpp:227-353) implements a 5-step homing procedure:
 
 ### Step 1: Seek Limit
 - Move toward the target limit (MIN or MAX) at `speed_seek` velocity
@@ -50,14 +50,27 @@ The function `limits_homming_axis(int axis)` (cnc_limits.cpp:191-273) implements
 
 ### Step 2: Pull-off Retreat
 - Retract away from the limit by `pull_off_distance` mm at `speed_locate` velocity
-- `stepper_move_raw_mm()` checks the estop and the limit in the travel direction before enabling the driver and in every step. It does not check whether the switch was released; step 3 verifies that.
+- `stepper_move_raw_mm()` checks the estop and the limit in the travel direction before enabling the driver and in every step. The release of the switch is verified before continuing.
 
-### Step 3: Verify and Set Position
+### Step 3: Slow Locate
+- Move back toward the limit at `speed_locate` velocity, for at most `pull_off_distance + 2.0` mm
+- Stops when the limit triggers again. This gives a repeatable trigger point without the overshoot of the fast seek
+
+### Step 4: Final Pull-off
+- Retract away from the limit again by `pull_off_distance` mm at `speed_locate` velocity
+- Leaves the axis detached from the switch
+
+### Step 5: Verify and Set Position
 - Read limit states to confirm the switch is now free
-- If the switch is still triggered after retreat, homing fails (the free-switch check is done here)
-- Set machine position:
+- If the switch is still triggered after the final retreat, homing fails
+- Set machine position at the detached point:
   - **MIN homing**: `position = 0.0`
   - **MAX homing**: `position = max_travel` (e.g., Z = 250mm)
+
+### Limit Debounce
+`limits_read()` (cnc_limits.cpp:108) applies a 2-sample debounce: a switch
+changes state only after two consecutive equal readings. A pin that cannot be
+read is treated as triggered when the GPIO HAL is initialized (fail-safe).
 
 ## Limit Sensor Detection Before Movement
 
@@ -110,7 +123,7 @@ This satisfies the requirement: **"el codigo primero debe detectar el estado del
 
 ## Homing Order: `limits_home_all()`
 
-The function homes all axes in this order (cnc_limits.cpp:276-325):
+The function homes all axes in this order (cnc_limits.cpp:356-404):
 
 1. **Z axis first** (homes to MAX - raises Z up)
 2. **X axis** (homes to MIN)
@@ -142,7 +155,9 @@ This order is logical because:
 4. **Limit sensor checked before enabling motors and per step** - Confirmed in `stepper_move_raw_until_limit()`, `stepper_move_raw_mm()`, `stepper_move_linear_mm()` and `stepper_probe_move_result()`
 5. **Homing order Z → X → Y** - Logical and implemented
 6. **Pull-off retraction** - Implemented with axis-specific distances (X: 5mm, Y: 5mm, Z: 10mm)
-7. **Post-retreat verification** - Checks limits are free after pull-off
+7. **Slow locate and final pull-off** - Repeatable trigger point and detached axis before setting zero
+8. **Post-retreat verification** - Checks limits are free after the final pull-off
+9. **Limit debounce** - 2 consecutive equal samples required for a state change
 
 ### ⚠️ Potential Considerations
 
