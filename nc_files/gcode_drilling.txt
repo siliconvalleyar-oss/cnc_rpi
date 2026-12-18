@@ -19,8 +19,8 @@ G0 Z5                            ; Retract bit
 
 ;=== DRILLING HOLES ===
 ; Drilling with tool T1 dia 0.400mm
-T0.4                            ; Select tool 1
-M6 T0.4                          ; Tool change
+T1                            ; Select tool 1
+M6 T1                          ; Tool change
 G0 X134.823 Y135.327       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
@@ -46,8 +46,8 @@ G0 X158.623 Y102.924       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
 ; Drilling with tool T2 dia 0.508mm
-T0.508                            ; Select tool 2
-M6 T0.508                          ; Tool change
+T2                            ; Select tool 2
+M6 T2                          ; Tool change
 G0 X118.643 Y110.832       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
@@ -79,8 +79,8 @@ G0 X157.759 Y107.823       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
 ; Drilling with tool T3 dia 0.800mm
-T0.8                            ; Select tool 3
-M6 T0.8                          ; Tool change
+T3                            ; Select tool 3
+M6 T3                          ; Tool change
 G0 X140.623 Y107.823       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
@@ -166,8 +166,8 @@ G0 X155.863 Y144.807       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
 ; Drilling with tool T4 dia 1.000mm
-T1.0                            ; Select tool 4
-M6 T1.0                          ; Tool change
+T4                            ; Select tool 4
+M6 T4                          ; Tool change
 G0 X100.609 Y105.028       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
@@ -427,8 +427,8 @@ G0 X129.337 Y157.859       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
 ; Drilling with tool T5 dia 1.100mm
-T1.1                            ; Select tool 5
-M6 T1.1                          ; Tool change
+T5                            ; Select tool 5
+M6 T5                          ; Tool change
 G0 X145.085 Y97.319       ; Move to hole position
 G1 Z-2.0 F30  ; Drill down
 G0 Z5                                    ; Retract
