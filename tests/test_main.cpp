@@ -102,6 +102,37 @@ static void test_config(void) {
     CHECK_NEAR(b.y_max_travel, Y_MAX_TRAVEL, 1e-4);
     CHECK_NEAR(b.z_max_travel, Z_MAX_TRAVEL, 1e-4);
 
+    // Aceleracion y velocidad de arranque: round-trip y validacion.
+    config_set_defaults(&a);
+    a.start_speed = 45.0f;
+    a.x_accel = 150.0f;
+    a.y_accel = 200.0f;
+    a.z_accel = 250.0f;
+    CHECK(config_save("test_accel.conf", &a));
+    config_set_defaults(&b);
+    CHECK(config_load("test_accel.conf", &b));
+    CHECK_NEAR(b.start_speed, 45.0, 1e-4);
+    CHECK_NEAR(b.x_accel, 150.0, 1e-4);
+    CHECK_NEAR(b.y_accel, 200.0, 1e-4);
+    CHECK_NEAR(b.z_accel, 250.0, 1e-4);
+    remove("test_accel.conf");
+
+    // Validacion de configuracion: defaults validos; pines invalidos o repetidos no.
+    config_set_defaults(&a);
+    CHECK(config_validate(&a) == true);
+    a.probe_pin = 99;
+    CHECK(config_validate(&a) == false);
+    config_set_defaults(&a);
+    a.coolant_pin = a.spindle_pin;
+    CHECK(config_validate(&a) == false);
+    config_set_defaults(&a);
+    a.estop_pin = 18;
+    a.probe_pin = 18;
+    CHECK(config_validate(&a) == false);
+    config_set_defaults(&a);
+    a.x_accel = 0.0f;
+    CHECK(config_validate(&a) == false);
+
     CHECK(config_load("no_existe.conf", &b) == false);
     remove("test_cnf.conf");
     remove("test_alias.conf");
@@ -205,7 +236,6 @@ static void test_parser_wcs(void) {
 
 static void test_parser_errors(void) {
     reset_all();
-    CHECK(gcode_exec_line("G90.1") == false);
     CHECK(gcode_exec_line("G93") == false);
     CHECK(gcode_exec_line("G28.1") == false);
     CHECK(gcode_exec_line("G43") == false);
@@ -241,6 +271,23 @@ static void test_parser_arcs(void) {
     CHECK_NEAR(x, 2.0, 0.02);
     CHECK_NEAR(y, 0.0, 0.02);
     CHECK_NEAR(z, 0.0, 0.02);
+
+    // G90.1: centro I/J absoluto en el sistema de trabajo (con offset G54).
+    reset_all();
+    CHECK(gcode_exec_line("G10 L2 P1 X10"));
+    stepper_set_position(10.0f, 0.0f, 0.0f);
+    gcode_parser_set_position(10.0f, 0.0f, 0.0f);
+    CHECK(gcode_exec_line("G90.1"));
+    CHECK(gcode_exec_line("G2 X2 Y0 I1 J0 F6000"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 12.0, 0.02);
+    CHECK_NEAR(y, 0.0, 0.02);
+    // G91.1 vuelve a centro incremental: centro = inicio + (I,J).
+    CHECK(gcode_exec_line("G91.1"));
+    CHECK(gcode_exec_line("G2 X2 Y2 I0 J1 F6000"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(x, 12.0, 0.02);
+    CHECK_NEAR(y, 2.0, 0.02);
 }
 
 static void test_parser_canned(void) {
@@ -331,6 +378,13 @@ static void test_process_file(void) {
     }
     CHECK(gcode_parser_process_file("ok.nc") == true);
 
+    // Progreso: al terminar ya no corre, conserva archivo y total de lineas.
+    GcodeProgress pr = gcode_parser_get_progress();
+    CHECK(pr.running == false);
+    CHECK(pr.paused == false);
+    CHECK(pr.total_lines == 5);
+    CHECK(strstr(pr.file, "ok.nc") != NULL);
+
     f = fopen("malo.nc", "w");
     CHECK(f != NULL);
     if (f) {
@@ -340,6 +394,18 @@ static void test_process_file(void) {
     CHECK(gcode_parser_process_file("malo.nc") == false);
 
     CHECK(gcode_parser_process_file("no_existe.nc") == false);
+
+    // Paro de emergencia simulado: detiene el movimiento sin avanzar.
+    reset_all();
+    stepper_estop_sim_set(true);
+    CHECK(stepper_move_linear_mm(1.0f, 0.0f, 0.0f, 600.0f) == false);
+    CncPosition p = stepper_get_position();
+    CHECK_NEAR(p.x, 0.0, 1e-6);
+    stepper_estop_sim_set(false);
+    CHECK(stepper_move_linear_mm(1.0f, 0.0f, 0.0f, 600.0f) == true);
+    p = stepper_get_position();
+    CHECK_NEAR(p.x, 1.0, 0.01);
+
     remove("ok.nc");
     remove("malo.nc");
 }

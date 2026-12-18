@@ -104,6 +104,10 @@ typedef struct {
     float z_max_travel;
     float default_feed;       // mm/min
     float arc_tolerance;      // mm (tolerancia de interpolacion de arcos)
+    float start_speed;        // mm/min velocidad de arranque/parada (rampa)
+    float x_accel;            // mm/s^2 aceleracion X
+    float y_accel;            // mm/s^2 aceleracion Y
+    float z_accel;            // mm/s^2 aceleracion Z
 
     // Seguridad / movimiento
     bool soft_limits;         // rechazar movimientos fuera de recorrido
@@ -149,6 +153,10 @@ typedef struct {
     int  beep_pin;
     int  beep_level;          // nivel GPIO que ACTIVA el beep (0/1)
 
+    // Paro de emergencia (-1 = sin entrada)
+    int  estop_pin;
+    bool estop_active_low;
+
     // Archivos
     char gcode_dir[128];
 } CncConfig;
@@ -160,5 +168,8 @@ extern CncConfig cnf;
 void config_set_defaults(CncConfig* c);
 bool config_load(const char* path, CncConfig* c);
 bool config_save(const char* path, const CncConfig* c);
+// Revisa consistencia de la configuracion (pines 0-27, recorridos > 0,
+// pasos/mm > 0, pines duplicados). Imprime avisos. Devuelve true si es valida.
+bool config_validate(const CncConfig* c);
 
 #endif // _CONFIG_H_

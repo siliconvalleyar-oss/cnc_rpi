@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdarg.h>
 
 // Configuracion en tiempo de ejecucion: cnc.conf (clave = valor).
 // Los valores de config.h son los predeterminados; el archivo los sobreescribe.
@@ -19,6 +20,10 @@ void config_set_defaults(CncConfig* c) {
     c->z_max_travel = Z_MAX_TRAVEL;
     c->default_feed = DEFAULT_FEED_RATE;
     c->arc_tolerance = 0.01f;
+    c->start_speed = 60.0f;      // mm/min
+    c->x_accel = 300.0f;         // mm/s^2
+    c->y_accel = 300.0f;
+    c->z_accel = 300.0f;
 
     c->soft_limits = true;
     c->require_homing = false;
@@ -58,6 +63,9 @@ void config_set_defaults(CncConfig* c) {
 
     c->beep_pin = BEEP_PIN;
     c->beep_level = 1;  // activo en alto
+
+    c->estop_pin = -1;          // sin paro de emergencia por defecto
+    c->estop_active_low = true;
 
     snprintf(c->gcode_dir, sizeof(c->gcode_dir), "%s", GCODE_DIR);
 }
@@ -110,6 +118,10 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_F("z_travel", z_max_travel);
     ADD_F("default_feed", default_feed);
     ADD_F("arc_tolerance", arc_tolerance);
+    ADD_F("start_speed", start_speed);
+    ADD_F("x_accel", x_accel);
+    ADD_F("y_accel", y_accel);
+    ADD_F("z_accel", z_accel);
     ADD_B("soft_limits", soft_limits);
     ADD_B("require_homing", require_homing);
     ADD_B("auto_home_on_start", auto_home_on_start);
@@ -142,6 +154,8 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_I("coolant_level", coolant_level);
     ADD_I("beep_pin", beep_pin);
     ADD_I("beep_level", beep_level);
+    ADD_I("estop_pin", estop_pin);
+    ADD_B("estop_active_low", estop_active_low);
     ADD_S("gcode_dir", gcode_dir);
 #undef ADD_F
 #undef ADD_B
@@ -203,7 +217,84 @@ bool config_load(const char* path, CncConfig* c) {
     if (c->y_pulloff < 0) c->y_pulloff = 5.0f;
     if (c->z_pulloff < 0) c->z_pulloff = 10.0f;
     if (c->probe_timeout_ms < 0) c->probe_timeout_ms = 5000;
+    if (c->start_speed <= 0) c->start_speed = 60.0f;
+    if (c->x_accel <= 0) c->x_accel = 300.0f;
+    if (c->y_accel <= 0) c->y_accel = 300.0f;
+    if (c->z_accel <= 0) c->z_accel = 300.0f;
+    config_validate(c);
     return true;
+}
+
+bool config_validate(const CncConfig* c) {
+    if (!c) return false;
+    int warns = 0;
+    auto warn = [&](const char* fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        printf("AVISO cnc.conf: ");
+        vprintf(fmt, ap);
+        printf("\n");
+        va_end(ap);
+        warns++;
+    };
+
+    // Valores numericos
+    if (c->x_steps_per_mm <= 0 || c->y_steps_per_mm <= 0 || c->z_steps_per_mm <= 0)
+        warn("pasos/mm debe ser > 0");
+    if (c->x_max_travel <= 0 || c->y_max_travel <= 0 || c->z_max_travel <= 0)
+        warn("recorrido maximo debe ser > 0");
+    if (c->default_feed <= 0) warn("default_feed debe ser > 0");
+    if (c->arc_tolerance <= 0) warn("arc_tolerance debe ser > 0");
+    if (c->start_speed <= 0) warn("start_speed debe ser > 0");
+    if (c->x_accel <= 0 || c->y_accel <= 0 || c->z_accel <= 0)
+        warn("aceleracion (x/y/z_accel) debe ser > 0");
+    if (c->x_home_dir != -1 && c->x_home_dir != 1) warn("x_home_dir debe ser -1 o +1");
+    if (c->y_home_dir != -1 && c->y_home_dir != 1) warn("y_home_dir debe ser -1 o +1");
+    if (c->z_home_dir != -1 && c->z_home_dir != 1) warn("z_home_dir debe ser -1 o +1");
+    if (c->x_pulloff < 0 || c->y_pulloff < 0 || c->z_pulloff < 0)
+        warn("pulloff no puede ser negativo");
+    if (c->probe_timeout_ms < 0) warn("probe_timeout_ms no puede ser negativo");
+    if (c->x_en_level != 0 && c->x_en_level != 1) warn("x_en_level debe ser 0 o 1");
+    if (c->y_en_level != 0 && c->y_en_level != 1) warn("y_en_level debe ser 0 o 1");
+    if (c->z_en_level != 0 && c->z_en_level != 1) warn("z_en_level debe ser 0 o 1");
+    if (c->spindle_level != 0 && c->spindle_level != 1) warn("spindle_level debe ser 0 o 1");
+    if (c->coolant_level != 0 && c->coolant_level != 1) warn("coolant_level debe ser 0 o 1");
+    if (c->beep_level != 0 && c->beep_level != 1) warn("beep_level debe ser 0 o 1");
+
+    // Pines configurables: -1 (sin uso) o 0..27
+    struct Pin { const char* name; int pin; } cfg_pins[] = {
+        { "probe_pin", c->probe_pin },
+        { "spindle_pin", c->spindle_pin },
+        { "coolant_pin", c->coolant_pin },
+        { "beep_pin", c->beep_pin },
+        { "estop_pin", c->estop_pin },
+    };
+    for (const Pin& p : cfg_pins) {
+        if (p.pin != -1 && (p.pin < 0 || p.pin > 27))
+            warn("%s = %d fuera de rango (use -1 o 0..27)", p.name, p.pin);
+    }
+
+    // Pines duplicados entre salidas/entradas configuradas y pines fijos.
+    struct Used { const char* name; int pin; } used[32];
+    int nused = 0;
+    auto add = [&](const char* name, int pin) {
+        if (pin < 0 || pin > 27) return;
+        for (int i = 0; i < nused; i++) {
+            if (used[i].pin == pin) {
+                warn("pin GPIO%d repetido: %s y %s", pin, used[i].name, name);
+                return;
+            }
+        }
+        if (nused < 32) used[nused++] = { name, pin };
+    };
+    add("STEP_X", STEP_PIN_X); add("DIR_X", DIR_PIN_X); add("EN_X", EN_PIN_X);
+    add("STEP_Y", STEP_PIN_Y); add("DIR_Y", DIR_PIN_Y); add("EN_Y", EN_PIN_Y);
+    add("STEP_Z", STEP_PIN_Z); add("DIR_Z", DIR_PIN_Z); add("EN_Z", EN_PIN_Z);
+    add("LIMIT_X_MIN", LIMIT_X_MIN); add("LIMIT_X_MAX", LIMIT_X_MAX);
+    add("LIMIT_Y_MIN", LIMIT_Y_MIN); add("LIMIT_Y_MAX", LIMIT_Y_MAX);
+    add("LIMIT_Z_MIN", LIMIT_Z_MIN); add("LIMIT_Z_MAX", LIMIT_Z_MAX);
+    for (const Pin& p : cfg_pins) add(p.name, p.pin);
+    return warns == 0;
 }
 
 bool config_save(const char* path, const CncConfig* c) {

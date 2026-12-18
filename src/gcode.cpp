@@ -32,6 +32,7 @@ struct Modal {
     int  motion = 800;            // G*10: 0,10,20,30,800,810,820,830
     int  plane = 17;
     bool metric = true, absolute = true, retract_old = true;
+    bool arc_abs = false;              // G90.1 (centro IJK absoluto) / G91.1 (incremental)
     int  cs = 54;
     double feed = DEFAULT_FEED_RATE;   // mm/min
     double spindle_speed = 0;
@@ -50,6 +51,13 @@ struct Modal {
 Modal M;
 int g_line = 0;
 bool g_stop = false;
+
+// Progreso de ejecucion (leido por el hilo del OLED).
+volatile bool g_running = false;
+volatile bool g_paused = false;
+char g_file_name[128] = "";
+volatile int g_total_lines = 0;
+volatile int64_t g_start_ns = 0;
 
 struct Words {
     bool has[26];
@@ -121,19 +129,24 @@ bool wait_user(const char* msg) {
     printf("\n%s\n", msg);
     fflush(stdout);
     drain_line();
+    g_paused = true;
+    bool ok = false;
     for (;;) {
         struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
         if (poll(&pfd, 1, 200) > 0 && (pfd.revents & POLLIN)) {
             char c = 0;
             if (read(STDIN_FILENO, &c, 1) == 1) {
-                if (c == 'q' || c == 'Q') return false;
+                if (c == 'q' || c == 'Q') { ok = false; break; }
                 if (c == 'r' || c == 'R' || c == '\n' || c == '\r' || c == ' ') {
                     drain_line();
-                    return true;
+                    ok = true;
+                    break;
                 }
             }
         }
     }
+    g_paused = false;
+    return ok;
 }
 
 // Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
@@ -172,6 +185,7 @@ void modal_reset(void) {
     M.metric = true;
     M.absolute = true;
     M.retract_old = true;
+    M.arc_abs = false;
     M.feed = cnf.default_feed > 0 ? cnf.default_feed : DEFAULT_FEED_RATE;
     M.spindle_speed = 0;
     M.coolant = false;
@@ -265,6 +279,10 @@ Res dwell(double secs) {
     while (left_ns > 0) {
         int ctrl = console_control_check();
         if (ctrl < 0 || g_stop) return RS_STOP;
+        if (stepper_estop_triggered()) {
+            printf("*** PARO DE EMERGENCIA\n");
+            return RS_STOP;
+        }
         int64_t now = gpio_hal_time_ns();
         left_ns -= now - last;
         last = now;
@@ -324,7 +342,10 @@ Res do_arc(const Words& w, const double t[3], bool cw, double unit) {
         off0 = H(w, o0) ? V(w, o0) * unit : 0.0;
         off1 = H(w, o1) ? V(w, o1) * unit : 0.0;
     }
-    const double c0 = s[a0] + off0, c1 = s[a1] + off1;
+    // G90.1: centro I/J/K absoluto en el sistema de trabajo actual.
+    // G91.1: centro relativo al punto de inicio (por defecto).
+    const double c0 = M.arc_abs ? (off0 + wco(a0)) : (s[a0] + off0);
+    const double c1 = M.arc_abs ? (off1 + wco(a1)) : (s[a1] + off1);
     const double r0 = -off0, r1 = -off1;
     const double rt0 = t[a0] - c0, rt1 = t[a1] - c1;
     const double radius = hypot(r0, r1);
@@ -484,9 +505,10 @@ LineResult exec_words(const Words& w) {
             case 990: M.retract_old = false; break;
             case 431: tlo_mode = 1; break;
             case 490: tlo_mode = -1; break;
-            case 400: case 610: case 640: case 911: break;
+            case 400: case 610: case 640: break;
             case 930: case 950: return fail("G%d no soportado (solo G94)", g / 10);
-            case 901: return fail("G90.1 no soportado (arcos con IJK incrementales)");
+            case 901: M.arc_abs = true; break;
+            case 911: M.arc_abs = false; break;
             case 430: case 432:
                 return fail("G43/G43.2 no soportado (sin tabla de herramientas); use G43.1 Z<offset>");
             default: return fail("G%g no soportado", g / 10.0);
@@ -653,6 +675,7 @@ LineResult exec_words(const Words& w) {
                                                    (float)(t[2] - M.pos[2]),
                                                    (float)M.feed, expect);
         gcode_sync_position();
+        if (pr.status == -4) return fail("Sonda: paro de emergencia");
         if (pr.status == -3) return fail("Sonda: no configurada u ocupada (probe_pin = %d)", cnf.probe_pin);
         if (pr.status == -2)
             return fail("G38.%d: timeout de sonda (%.0f ms)", sub, (double)cnf.probe_timeout_ms);
@@ -714,6 +737,7 @@ LineResult exec_words(const Words& w) {
                 break;
             case 114: {
                 gcode_parser_report_position();
+                gcode_report_status();
                 break;
             }
         }
@@ -765,6 +789,11 @@ void gcode_parser_init(void) {
     gcode_sync_position();
     g_line = 0;
     g_stop = false;
+    g_running = false;
+    g_paused = false;
+    g_file_name[0] = '\0';
+    g_total_lines = 0;
+    g_start_ns = 0;
     printf("G-code parser initialized (abs mm)\n");
 }
 
@@ -848,6 +877,41 @@ void gcode_parser_report_position(void) {
            mp[0], mp[1], mp[2], wp[0], wp[1], wp[2]);
 }
 
+void gcode_report_status(void) {
+    gcode_sync_position();
+    const char* st = g_paused ? "Hold" : (g_running ? "Run" : "Idle");
+    float feed = stepper_any_moving() ? stepper_actual_feed_mm_min() : (float)M.feed;
+    printf("<%s|MPos:%.3f,%.3f,%.3f|FS:%.0f,%.0f>\n",
+           st, (float)M.pos[0], (float)M.pos[1], (float)M.pos[2],
+           feed, (float)M.spindle_speed);
+}
+
+GcodeProgress gcode_parser_get_progress(void) {
+    GcodeProgress p;
+    memset(&p, 0, sizeof p);
+    p.running = g_running;
+    p.paused = g_paused;
+    snprintf(p.file, sizeof p.file, "%s", g_file_name);
+    p.line = g_line;
+    p.total_lines = g_total_lines;
+    if (g_running && g_start_ns > 0) {
+        p.elapsed_s = (double)(gpio_hal_time_ns() - g_start_ns) / 1.0e9;
+        if (p.line > 0 && p.total_lines > p.line)
+            p.eta_s = p.elapsed_s / (double)p.line * (double)(p.total_lines - p.line);
+    }
+    return p;
+}
+
+void gcode_get_wcs(int cs, float out[3]) {
+    if (!out) return;
+    if (cs < 54 || cs > 59) { out[0] = out[1] = out[2] = 0.0f; return; }
+    for (int a = 0; a < 3; a++) out[a] = (float)M.g5x[cs - 54][a];
+}
+
+int gcode_get_active_wcs(void) {
+    return M.cs;
+}
+
 bool gcode_exec_line(const char* line) {
     g_line = 0;
     g_stop = false;
@@ -870,6 +934,14 @@ bool gcode_parser_process_file(const char* filename) {
     printf("Processing file: %s\n", filename);
     printf("Controles durante la ejecucion: 'p'=pausar, 'q'=detener\n");
 
+    // Contar lineas para estimar el tiempo restante.
+    int total_lines = 0;
+    {
+        char tmp[512];
+        while (fgets(tmp, sizeof tmp, f)) total_lines++;
+        rewind(f);
+    }
+
     stepper_set_enable(true);
     modal_reset();
     gcode_sync_position();
@@ -880,10 +952,21 @@ bool gcode_parser_process_file(const char* filename) {
     bool completed = false, stopped = false, had_error = false;
     g_stop = false;
     g_line = 0;
+    g_running = true;
+    g_paused = false;
+    g_total_lines = total_lines;
+    g_start_ns = gpio_hal_time_ns();
+    snprintf(g_file_name, sizeof g_file_name, "%s", filename);
     while (fgets(buf, sizeof buf, f)) {
         g_line++;
         int ctrl = console_control_check();
         if (ctrl < 0) { stopped = true; break; }
+        if (stepper_estop_triggered()) {
+            printf("*** PARO DE EMERGENCIA en la linea %d\n", g_line);
+            stopped = true;
+            break;
+        }
+        if ((g_line % 50) == 0) gcode_report_status();
         size_t n = strlen(buf);
         if (n == sizeof(buf) - 1 && buf[n - 1] != '\n' && !feof(f)) {
             fail("linea demasiado larga");
@@ -900,6 +983,9 @@ bool gcode_parser_process_file(const char* filename) {
     fclose(f);
     gcode_parser_shutdown();
     gcode_sync_position();
+    g_running = false;
+    g_paused = false;
+    gcode_report_status();
     if (completed) printf("Fin del archivo: %s\n", filename);
     else if (stopped) printf("Ejecucion detenida en la linea %d\n", g_line);
     else printf("Archivo con errores en la linea %d\n", g_line);

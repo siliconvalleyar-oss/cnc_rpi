@@ -50,4 +50,23 @@ GcodeParserState gcode_parser_get_state(void);
 // Reporta la posicion actual por consola (M114 / menu)
 void gcode_parser_report_position(void);
 
+// Reporte de estado estilo grblHAL: <Idle|MPos:...|FS:...>
+void gcode_report_status(void);
+
+// Progreso de ejecucion de archivo (para OLED y menu).
+typedef struct {
+    bool running;
+    bool paused;
+    char file[128];
+    int line;
+    int total_lines;
+    double elapsed_s;
+    double eta_s;       // tiempo restante estimado (s)
+} GcodeProgress;
+GcodeProgress gcode_parser_get_progress(void);
+
+// Origenes de trabajo G54..G59 (cs = 54..59).
+void gcode_get_wcs(int cs, float out[3]);
+int gcode_get_active_wcs(void);
+
 #endif // _GCODE_H_

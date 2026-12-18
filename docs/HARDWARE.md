@@ -45,6 +45,9 @@ Polaridades y sentido (en `cnc.conf`, con sus valores por defecto):
 | `beep_level` | 1 | Nivel que activa el beep (activo en alto) |
 | `probe_pin` / `probe_active_low` | 18 / 1 | Entrada de sonda touch; `-1` la deshabilita |
 | `probe_timeout_ms` | 5000 | Timeout máximo de un palpado G38.2/G38.3 (0 = sin timeout) |
+| `start_speed` | 60 | Velocidad de arranque/parada de la rampa (mm/min) |
+| `x_accel` / `y_accel` / `z_accel` | 300 | Aceleración por eje (mm/s²) |
+| `estop_pin` / `estop_active_low` | -1 / 1 | Entrada de paro de emergencia; `-1` la deshabilita |
 
 El paso a paso usa 200 pasos/vuelta con microstepping 1/16 (3200 pasos/vuelta).
 X e Y usan correa GT2 con polea de 20 dientes: 80 pasos/mm. Z usa husillo de
@@ -417,3 +420,25 @@ Verificar:
 ```bash
 sudo i2cdetect -y 1
 ```
+
+## Compilar y desplegar
+
+```bash
+make clean && make          # compila bin/App en la Raspberry Pi
+make test                   # pruebas host-side (sin GPIO)
+make oled_test              # prueba aislada de la OLED
+sudo ./bin/App              # ejecuta (necesita acceso a GPIO/I2C)
+```
+
+Para compilar en un PC y copiar a la Raspberry Pi:
+
+```bash
+make crossover64            # o crossover32 segun la Pi
+./scripts/deploy.sh         # copia bin/App por scp (requiere SSHPASS)
+./scripts/build_remote.sh   # o compila directo en la Pi (git pull + make)
+```
+
+La configuración se lee de `cnc.conf` en el directorio de ejecución. Si no
+existe, se usan los valores por defecto de `include/config.h`. Al cargar se
+revisan pines (0–27), recorridos, pasos/mm y pines duplicados; los problemas se
+informan con `AVISO cnc.conf: ...`.

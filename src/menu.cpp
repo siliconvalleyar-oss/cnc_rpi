@@ -143,8 +143,14 @@ static void show_status(void) {
     printf("Posicion maquina (MPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
     printf("Posicion trabajo (WPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", wp[0], wp[1], wp[2]);
     printf("Homing: %s\n", limits_are_all_homed() ? "completo" : "pendiente");
-    printf("Feed por defecto: %.1f mm/min | Override: %d%%\n",
-           cnf.default_feed, stepper_get_feed_override());
+    printf("Origen activo: G%d\n", gcode_get_active_wcs());
+    printf("Paro de emergencia: %s\n",
+           cnf.estop_pin < 0 ? "sin configurar" :
+           (stepper_estop_triggered() ? "ACTIVADO" : "ok"));
+    printf("Feed por defecto: %.1f mm/min | Override: %d%% | Real: %.0f mm/min\n",
+           cnf.default_feed, stepper_get_feed_override(),
+           stepper_actual_feed_mm_min());
+    gcode_report_status();
     printf("Pasos/mm: X=%.1f Y=%.1f Z=%.1f\n",
            cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
     printf("Recorridos: X=%.1f Y=%.1f Z=%.1f mm\n",
@@ -274,6 +280,55 @@ static void action_run_file(void) {
     app_refresh_display();
 }
 
+static void action_wcs(void) {
+    int active = gcode_get_active_wcs();
+    printf("\n--- ORIGENES DE TRABAJO (G54-G59) ---\n");
+    for (int cs = 54; cs <= 59; cs++) {
+        float o[3];
+        gcode_get_wcs(cs, o);
+        printf(" %s G%d: X=%.3f Y=%.3f Z=%.3f\n", cs == active ? "*" : " ", cs,
+               o[0], o[1], o[2]);
+    }
+    printf(" 1-6) Activar G54..G59\n");
+    printf(" 7) Fijar origen de trabajo en la posicion actual\n");
+    printf(" 8) Editar offset del origen activo (G%d)\n", active);
+    printf(" 0) Volver\n");
+    int opt = ask_int("Opcion: ", 0);
+    if (opt >= 1 && opt <= 6) {
+        char cmd[16];
+        snprintf(cmd, sizeof(cmd), "G%d", 53 + opt);
+        if (gcode_exec_line(cmd)) {
+            sync_parser_to_stepper();
+            printf("Origen activo: G%d\n", gcode_get_active_wcs());
+        }
+    } else if (opt == 7) {
+        gcode_set_origin_here();
+        sync_parser_to_stepper();
+        printf("Origen de trabajo fijado en G%d.\n", gcode_get_active_wcs());
+    } else if (opt == 8) {
+        float o[3];
+        gcode_get_wcs(active, o);
+        char buf[64];
+        for (int a = 0; a < 3; a++) {
+            char prompt[64];
+            snprintf(prompt, sizeof(prompt), "Offset %s (Enter = %.3f): ", g_axis_names[a], o[a]);
+            if (!read_line(prompt, buf, sizeof(buf))) return;
+            if (buf[0] == '\0') continue;
+            char* end = NULL;
+            float v = strtof(buf, &end);
+            if (end != buf) o[a] = v;
+        }
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "G10 L2 P%d X%.4f Y%.4f Z%.4f",
+                 active - 53, o[0], o[1], o[2]);
+        if (gcode_exec_line(cmd)) {
+            sync_parser_to_stepper();
+            printf("Offset G%d actualizado.\n", active);
+        }
+    }
+    app_refresh_display();
+}
+
 static void action_limits(void) {
     printf("\n--- FINALES DE CARRERA ---\n");
     for (int a = 0; a < N_AXES_CONFIG; a++) {
@@ -388,9 +443,10 @@ static void print_main_menu(void) {
     printf(" 4) Jog manual (mover un eje +/- mm)\n");
     printf(" 5) Fijar origen de trabajo (Set Origin)\n");
     printf(" 6) Ir al origen (X0 Y0 Z0)\n");
-    printf(" 7) Listar / ejecutar archivo G-code\n");
+    printf(" 7) Listar / ejecutar archivo G-code (p=pausar, q=detener)\n");
     printf(" 8) Configuracion (pasos/mm, recorridos, feed, guardar cnc.conf)\n");
     printf(" 9) Finales de carrera\n");
+    printf(" 10) Origenes de trabajo G54-G59 (activar / editar offsets)\n");
     printf(" 0) Salir (apagar motores)\n");
     printf("---------------------------------------------\n");
 }
@@ -425,6 +481,7 @@ void menu_run(void) {
             case 7: action_run_file(); beep_ok(); break;
             case 8: action_config(); beep_ok(); break;
             case 9: action_limits(); beep_ok(); break;
+            case 10: action_wcs(); beep_ok(); break;
             case 0: {
                 beep_exit();
                 printf("Saliendo. Apagando motores...\n");
@@ -437,7 +494,7 @@ void menu_run(void) {
             }
             default:
                 beep_error();
-                printf("Opcion invalida. Elija 0-9.\n");
+                printf("Opcion invalida. Elija 0-10.\n");
                 break;
         }
     }

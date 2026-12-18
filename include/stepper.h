@@ -115,6 +115,14 @@ void stepper_set_speed_mm_min(float speed_x, float speed_y, float speed_z);
 // Avance por defecto y override (10..200 %)
 void stepper_set_feed_rate(float mm_min);
 float stepper_get_feed_rate(void);
+
+// Avance real (mm/min) medido en el ultimo movimiento.
+float stepper_actual_feed_mm_min(void);
+
+// Paro de emergencia (estop_pin en cnc.conf; -1 = sin entrada).
+bool stepper_estop_triggered(void);
+// Simulacion para pruebas sin hardware.
+void stepper_estop_sim_set(bool triggered);
 void stepper_set_feed_override(int percent);
 int stepper_get_feed_override(void);
 

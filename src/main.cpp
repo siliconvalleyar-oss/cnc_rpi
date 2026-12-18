@@ -153,13 +153,28 @@ static void app_refresh_display_unlocked(void) {
 
     oled.print_row("----------------", 4);
 
-    snprintf(line, sizeof(line), "Feed: %d%%", stepper_get_feed_override());
+    GcodeProgress pr = gcode_parser_get_progress();
+    float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
+                                      : stepper_get_feed_rate();
+    snprintf(line, sizeof(line), "F:%4.0f %d%%", feed, stepper_get_feed_override());
     oled.print_row(line, 5);
 
-    snprintf(line, sizeof(line), "Status: %s", stepper_any_moving() ? "MOVING" : "IDLE");
+    const char* st = stepper_estop_triggered() ? "ALARM"
+                   : pr.paused ? "HOLD"
+                   : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
+    if (pr.running)
+        snprintf(line, sizeof(line), "%s L%d/%d", st, pr.line, pr.total_lines);
+    else
+        snprintf(line, sizeof(line), "Estado: %s", st);
     oled.print_row(line, 6);
 
-    snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
+    if (pr.running) {
+        const char* base = strrchr(pr.file, '/');
+        base = base ? base + 1 : pr.file;
+        snprintf(line, sizeof(line), "%.12s ETA:%ds", base, (int)(pr.eta_s + 0.5));
+    } else {
+        snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
+    }
     oled.print_row(line, 7);
     oled.update();
 }

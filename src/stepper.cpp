@@ -27,6 +27,9 @@ static int g_feed_override = 100;               // % (10..200)
 static bool g_probe_sim_enabled = false;
 static long g_probe_sim_trigger = -1;
 static long g_probe_sim_count = 0;
+// Avance real medido y simulacion de paro de emergencia.
+static volatile float g_actual_feed = 0.0f;
+static bool g_estop_sim = false;
 static CncStepperState g_stepper = {
     false, false, false,
     true, true, true,
@@ -49,6 +52,30 @@ static float axis_max_travel(int axis) {
         case 1: return cnf.y_max_travel;
         default: return cnf.z_max_travel;
     }
+}
+
+static float axis_accel(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_accel;
+        case 1: return cnf.y_accel;
+        default: return cnf.z_accel;
+    }
+}
+
+bool stepper_estop_triggered(void) {
+    if (g_estop_sim) return true;
+    if (cnf.estop_pin < 0) return false;
+    int lv = gpio_hal_read_raw(cnf.estop_pin);
+    if (lv < 0) return false;
+    return cnf.estop_active_low ? (lv == 0) : (lv == 1);
+}
+
+void stepper_estop_sim_set(bool triggered) {
+    g_estop_sim = triggered;
+}
+
+float stepper_actual_feed_mm_min(void) {
+    return g_actual_feed;
 }
 
 static bool axis_invert_dir(int axis) {
@@ -95,6 +122,7 @@ static void stepper_gpio_setup(void) {
 }
 
 void stepper_init(void) {
+    gpio_hal_realtime_thread();
     stepper_gpio_setup();
     g_enabled[0] = g_enabled[1] = g_enabled[2] = false;
     stepper_set_enable(false);
@@ -202,9 +230,22 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     }
     float length_mm = sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
 
-    // Intervalo entre ticks (pasos) en microsegundos.
-    double interval_us = ((double)length_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)max_steps);
-    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+    // Rampa trapezoidal: velocidad de arranque, aceleracion y frenado.
+    // La velocidad se calcula por tick segun la distancia recorrida y la que
+    // falta. La aceleracion efectiva es la menor de los ejes que se mueven.
+    const double step_len = (double)length_mm / (double)max_steps;   // mm por tick
+    const double v_target = (double)effective_feed / 60.0;           // mm/s
+    double v_start = (double)cnf.start_speed / 60.0;                 // mm/s
+    if (v_start <= 0.0) v_start = v_target;
+    if (v_start > v_target) v_start = v_target;
+    double accel = 0.0;
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] == 0) continue;
+        double aa = axis_accel(a);
+        if (aa <= 0.0) aa = 300.0;
+        if (accel == 0.0 || aa < accel) accel = aa;
+    }
+    if (accel <= 0.0) accel = 300.0;
 
     printf("Mover: dX=%.3f dY=%.3f dZ=%.3f mm | F=%.0f mm/min | %ld pasos\n",
            moved[0], moved[1], moved[2], effective_feed, max_steps);
@@ -217,10 +258,13 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     bool limit_hit = false;
     int limit_axis = -1;
     int limit_side = 0;   // +1 = max, -1 = min
+    bool estop_hit = false;
+    int64_t t_start = gpio_hal_time_ns();
 
     for (long tick = 0; tick < max_steps; tick++) {
-        // Finales de carrera cada 8 pasos, solo en el sentido de avance del eje.
+        // Paro de emergencia y finales de carrera cada 8 pasos.
         if ((tick & 7) == 0) {
+            if (stepper_estop_triggered()) { estop_hit = true; break; }
             for (int a = 0; a < 3; a++) {
                 if (dir[a] == 0) continue;
                 if (dir[a] > 0 ? limits_max_triggered(a) : limits_min_triggered(a)) {
@@ -232,6 +276,18 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
             }
             if (limit_hit) break;
         }
+
+        // Velocidad permitida en este tick (rampa de aceleracion y frenado).
+        double s = (double)tick * step_len;
+        double rem = (double)(max_steps - tick) * step_len;
+        double v = v_target;
+        double v_acc = sqrt(v_start * v_start + 2.0 * accel * s);
+        double v_dec = sqrt(v_start * v_start + 2.0 * accel * rem);
+        if (v_acc < v) v = v_acc;
+        if (v_dec < v) v = v_dec;
+        if (v < v_start) v = v_start;
+        double interval_us = step_len / v * 1.0e6;
+        if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
 
         int active[3] = { 0, 0, 0 };
         for (int a = 0; a < 3; a++) {
@@ -273,9 +329,20 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     g_position.y = (float)g_steps[1] / axis_steps_per_mm(1);
     g_position.z = (float)g_steps[2] / axis_steps_per_mm(2);
 
+    // Avance real medido (mm/min) sobre el tiempo transcurrido.
+    double elapsed_s = (double)(gpio_hal_time_ns() - t_start) / 1.0e9;
+    if (elapsed_s > 1e-6) g_actual_feed = (float)(length_mm * 60.0 / elapsed_s);
+    else g_actual_feed = effective_feed;
+
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
 
+    if (estop_hit) {
+        stepper_set_enable(false);
+        printf("*** PARO DE EMERGENCIA: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
+               g_position.x, g_position.y, g_position.z);
+        return false;
+    }
     if (limit_hit) {
         static const char* names[3] = { "X", "Y", "Z" };
         printf("*** FIN DE CARRERA %c%s: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
@@ -394,6 +461,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
         bool trig = stepper_probe_triggered();
         if (expect_triggered ? trig : !trig) { result = 1; break; }
         if ((tick & 7) == 0) {
+            if (stepper_estop_triggered()) { result = -4; break; }
             if (timeout_ms > 0) {
                 double elapsed_ms = (double)(gpio_hal_time_ns() - start_ns) / 1.0e6;
                 if (elapsed_ms > (double)timeout_ms) { result = -2; break; }
@@ -437,12 +505,14 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     probe_fill_position(&res);
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
-    const char* estado = result == -1 ? "DETENIDA por limite"
+    const char* estado = result == -4 ? "PARO DE EMERGENCIA"
+                       : result == -1 ? "DETENIDA por limite"
                        : result == -2 ? "TIMEOUT"
                        : result == -3 ? "ERROR de configuracion"
                        : result == 1 ? (expect_triggered ? "CONTACTO" : "LIBERADA")
                        : (expect_triggered ? "sin contacto" : "sin liberar");
-    const char* err = result == -1 ? "limite"
+    const char* err = result == -4 ? "estop"
+                    : result == -1 ? "limite"
                     : result == -2 ? "timeout"
                     : result == -3 ? "config" : "ninguno";
     const char* eje = res.axis == 0 ? "X" : res.axis == 1 ? "Y" : res.axis == 2 ? "Z" : "XYZ";
@@ -546,6 +616,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     long done = 0;
     bool hit = false;
     for (long i = 0; i < abs_steps; i++) {
+        if (stepper_estop_triggered()) break;
         if (positive ? limits_max_triggered(axis) : limits_min_triggered(axis)) {
             hit = true;
             break;
