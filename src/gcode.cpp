@@ -75,6 +75,19 @@ char g_file_name[128] = "";
 volatile int g_total_lines = 0;
 volatile int64_t g_start_ns = 0;
 
+// Log opcional de ejecucion (--log archivo). NULL = sin log.
+FILE* g_log_fp = NULL;
+
+void log_write(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_write(const char* fmt, ...) {
+    if (!g_log_fp) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(g_log_fp, fmt, ap);
+    va_end(ap);
+    fputc('\n', g_log_fp);
+}
+
 struct Words {
     bool has[26];
     double v[26];
@@ -211,8 +224,13 @@ LineResult fail(const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    if (g_line > 0) printf("*** ERROR L%d: %s\n", g_line, b);
-    else printf("*** ERROR: %s\n", b);
+    if (g_line > 0) {
+        printf("*** ERROR L%d: %s\n", g_line, b);
+        log_write("ERROR L%d: %s", g_line, b);
+    } else {
+        printf("*** ERROR: %s\n", b);
+        log_write("ERROR: %s", b);
+    }
     return LR_ERR;
 }
 
@@ -478,6 +496,7 @@ Res dwell(double secs) {
         if (ctrl < 0 || g_stop) return RS_STOP;
         if (stepper_estop_triggered()) {
             printf("*** PARO DE EMERGENCIA\n");
+            log_write("ESTOP durante G4");
             return RS_STOP;
         }
         int64_t now = gpio_hal_time_ns();
@@ -1167,10 +1186,12 @@ LineResult exec_range(FileRun& fr, int start, int end, int depth) {
         if (ctrl < 0 || g_stop) return LR_STOP;
         if (stepper_estop_triggered()) {
             printf("*** PARO DE EMERGENCIA en la linea %d\n", g_line);
+            log_write("ESTOP L%d", g_line);
             return LR_STOP;
         }
         if ((g_line % 50) == 0) gcode_report_status();
         const std::string& raw = fr.lines[i];
+        log_write("L%d: %s", g_line, raw.c_str());
         int onum = 0;
         std::string okw, oarg;
         if (parse_oword_line(raw, &onum, &okw, &oarg)) {
@@ -1246,6 +1267,21 @@ LineResult run_program_file(const char* filename, int depth) {
 } // namespace
 
 // ============================== API publica ==================================
+bool gcode_parser_set_log_file(const char* path) {
+    if (g_log_fp) {
+        fclose(g_log_fp);
+        g_log_fp = NULL;
+    }
+    if (!path || !path[0]) return true;
+    g_log_fp = fopen(path, "a");
+    if (!g_log_fp) {
+        printf("Error: Cannot open log file %s\n", path);
+        return false;
+    }
+    setvbuf(g_log_fp, NULL, _IOLBF, 0);
+    return true;
+}
+
 void gcode_parser_init(void) {
     // Configurar salidas de husillo/refrigerante (si existen) apagadas.
     if (cnf.spindle_pin >= 0) {
@@ -1444,9 +1480,13 @@ bool gcode_parser_process_file(const char* filename) {
     fclose(chk);
     printf("Processing file: %s\n", filename);
     printf("Controles durante la ejecucion: 'p'=pausar, 'q'=detener\n");
+    log_write("=== FILE: %s ===", filename);
 
     FileRun fr;
-    if (!load_file_run(filename, fr)) return false;
+    if (!load_file_run(filename, fr)) {
+        log_write("ERROR: no se pudo cargar %s", filename);
+        return false;
+    }
     int total_lines = (int)fr.lines.size();
 
     stepper_set_enable(true);
@@ -1476,8 +1516,16 @@ bool gcode_parser_process_file(const char* filename) {
     g_running = false;
     g_paused = false;
     gcode_report_status();
-    if (completed) printf("Fin del archivo: %s\n", filename);
-    else if (stopped) printf("Ejecucion detenida en la linea %d\n", g_line);
-    else printf("Archivo con errores en la linea %d\n", g_line);
+    if (completed) {
+        printf("Fin del archivo: %s\n", filename);
+        log_write("=== END: OK %s ===", filename);
+    } else if (stopped) {
+        printf("Ejecucion detenida en la linea %d\n", g_line);
+        log_write("=== END: STOP L%d ===", g_line);
+    } else {
+        printf("Archivo con errores en la linea %d\n", g_line);
+        log_write("=== END: ERROR L%d ===", g_line);
+    }
+    if (g_log_fp) fflush(g_log_fp);
     return completed;
 }

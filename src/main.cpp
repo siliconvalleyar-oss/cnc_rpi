@@ -38,6 +38,9 @@ static volatile SystemState g_system_state = SYS_IDLE;
 // Flag for clean shutdown
 static volatile bool g_running = true;
 
+// Archivo de log opcional (--log archivo); vacio = sin log.
+static char g_log_path[256] = "";
+
 // Global configuration (declared extern in config.h, editable from the menu)
 CncConfig cnf;
 
@@ -59,6 +62,7 @@ static void handle_signal(int sig) {
     g_running = false;
 
     // Safe shutdown sequence
+    gcode_parser_set_log_file(NULL);  // Cerrar log si estaba abierto
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_set_enable(false);   // Disable steppers
     oled.clear();                // Clear OLED
@@ -265,9 +269,12 @@ static bool app_parse_args(int argc, char* argv[], bool* loaded_cfg) {
             printf("  --help           Show this help\n");
             printf("  --conf archivo   Load config from file (default cnc.conf)\n");
             printf("  --no-home        Skip auto-homing on startup\n");
+            printf("  --log archivo    Append execution log to file\n");
             return false;
         } else if (strcmp(argv[i], "--no-home") == 0) {
             cnf.auto_home_on_start = false;
+        } else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
+            snprintf(g_log_path, sizeof g_log_path, "%s", argv[++i]);
         } else if (strcmp(argv[i], "--conf") == 0 && i + 1 < argc) {
             const char* path = argv[++i];
             if (config_load(path, &cnf)) {
@@ -307,6 +314,11 @@ int main(int argc, char* argv[]) {
     // Initialize all hardware subsystems
     app_init_hardware();
 
+    // Abrir log de ejecucion si se pidio con --log
+    if (g_log_path[0]) {
+        if (gcode_parser_set_log_file(g_log_path)) printf("Log: %s\n", g_log_path);
+    }
+
     // Show startup screen (solo si hay display)
     if (g_display_available) app_show_startup_screen();
 
@@ -328,6 +340,7 @@ int main(int argc, char* argv[]) {
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
     app_display_thread_stop();   // Detener refresco del OLED
+    gcode_parser_set_log_file(NULL);  // Cerrar log
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs
     oled.clear();                // Clear OLED

@@ -53,6 +53,10 @@ void gcode_parser_report_position(void);
 // Reporte de estado estilo grblHAL: <Idle|MPos:...|FS:...>
 void gcode_report_status(void);
 
+// Log de ejecucion opcional en archivo. path=NULL cierra el log actual.
+// Devuelve false si no se pudo abrir el archivo.
+bool gcode_parser_set_log_file(const char* path);
+
 // Progreso de ejecucion de archivo (para OLED y menu).
 typedef struct {
     bool running;

@@ -67,7 +67,7 @@ G54.1 P0–P20, G10 L2/L20; M0/M1/M2/M3/M4/M5/M6/M7–M11/M18/M30/M61/M84/M98/M9
 - [x] **[P2]** Menú: pausar/reanudar y cancelar durante la ejecución (`p`/`q`),
   y opción 10 para activar G54–G59 y editar offsets WCS.
 - [ ] **[P3]** Guardar más parámetros editables desde el menú (sonda, husillo, refrigerante).
-- [ ] **[P3]** Log de ejecución en archivo opcional (`--log archivo`).
+- [x] **[P3]** Log de ejecución en archivo opcional (`--log archivo`): líneas ejecutadas, errores, estop y resultado en `src/gcode.cpp`.
 
 ## 5. Pruebas y calidad (P1/P2)
 

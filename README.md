@@ -55,7 +55,7 @@ make clean
 Argumentos:
 
 ```bash
-./bin/App [--version] [--help] [--conf archivo] [--no-home]
+./bin/App [--version] [--help] [--conf archivo] [--no-home] [--log archivo]
 ```
 
 ## Configuración (`cnc.conf`)
@@ -66,6 +66,11 @@ Claves principales: pasos/mm, recorridos, `default_feed`, `soft_limits`,
 `limit_active_low`, `*_invert_dir`, `*_en_level`, `*_home_dir`, `*_pulloff`,
 `spindle_pin`/`spindle_level`, `coolant_pin`/`coolant_level`,
 `probe_pin`/`probe_active_low`/`probe_timeout_ms`.
+
+### Log de ejecucion
+
+`--log archivo` agrega al archivo las lineas ejecutadas, errores, paros de
+emergencia y el resultado de cada archivo G-code. Sin `--log` no se escribe log.
 
 ### Sonda de contacto (G38.2/G38.3)
 
