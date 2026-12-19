@@ -216,7 +216,27 @@ static void action_jog(void) {
         case 1: dy = dist; break;
         default: dz = dist; break;
     }
-    if (!stepper_move_linear_mm(dx, dy, dz, cnf.default_feed)) {
+
+    // Solicitar feed rate, con valor minimo para evitar movimientos demasiado lentos
+    float feed = cnf.default_feed;
+    char feed_buf[32];
+    int feed_min = (int)cnf.default_feed / 10;
+    if (feed_min < 10) feed_min = 10;
+    snprintf(feed_buf, sizeof(feed_buf), "Feed rate (mm/min) [min=%d, actual=%.0f]: ",
+             feed_min, feed);
+    if (read_line(feed_buf, feed_buf, sizeof(feed_buf))) {
+        char* feed_end = NULL;
+        float f = strtof(feed_buf, &feed_end);
+        if (feed_end != feed_buf && f > 0.0f) {
+            feed = f;
+        }
+    }
+    // Velocidad minima para evitar movimientos tan lentos que pierdan pasos
+    if (feed < 100.0f) feed = 100.0f;
+    // Ensure feed is not zero or negative
+    if (feed <= 0.0f) feed = 100.0f;
+
+    if (!stepper_move_linear_mm(dx, dy, dz, feed)) {
         printf("Movimiento detenido por final de carrera.\n");
     }
     stepper_set_enable(false);
