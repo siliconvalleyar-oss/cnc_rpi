@@ -55,6 +55,7 @@ The function `limits_homming_axis(int axis)` (cnc_limits.cpp:227-353) implements
 ### Step 3: Slow Locate
 - Move back toward the limit at `speed_locate` velocity, for at most `pull_off_distance + 2.0` mm
 - Stops when the limit triggers again. This gives a repeatable trigger point without the overshoot of the fast seek
+- If the limit is not detected again, homing prints a warning and continues to step 4: the final pull-off still detaches the axis and the switch is verified free before setting zero
 
 ### Step 4: Final Pull-off
 - Retract away from the limit again by `pull_off_distance` mm at `speed_locate` velocity

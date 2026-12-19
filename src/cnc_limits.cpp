@@ -290,12 +290,14 @@ bool limits_homming_axis(int axis) {
 
     // 3) Aproximacion lenta (locate) para repetir el disparo con precision.
     // Recorre como maximo el pull-off mas 2 mm; si no encuentra el final,
-    // se detiene el homing sin empujar el tope.
+    // no se aborta: el retroceso final vuelve a separar el eje del tope.
     g_homing_state[axis] = HOMING_LOCATE;
     bool locate_error = false;
     float locate_dist = params.pull_off_distance + 2.0f;
+    float locate_moved = 0.0f;
     bool located = stepper_move_raw_until_limit(axis, dir * locate_dist,
-                                                params.speed_locate, NULL, &locate_error);
+                                                params.speed_locate, &locate_moved,
+                                                &locate_error);
     if (locate_error) {
         printf("Homing eje %d: ERROR en aproximacion lenta (final inesperado o estop)\n", axis);
         g_homing_state[axis] = HOMING_IDLE;
@@ -303,10 +305,8 @@ bool limits_homming_axis(int axis) {
         return false;
     }
     if (!located) {
-        printf("Homing eje %d: timeout en aproximacion lenta\n", axis);
-        g_homing_state[axis] = HOMING_IDLE;
-        stepper_set_enable(false);
-        return false;
+        printf("Homing eje %d: AVISO, no se re-detecto el final en aproximacion lenta "
+               "(recorrido %.1f mm); se usa el retroceso final\n", axis, locate_moved);
     }
 
     // 4) Retroceso final (pull-off) para quedar despegado del interruptor.
