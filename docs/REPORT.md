@@ -127,7 +127,7 @@ This satisfies the requirement: **"el codigo primero debe detectar el estado del
 
 ## Homing Order: `limits_home_all()`
 
-The function homes all axes in this order (cnc_limits.cpp:356-404):
+The function homes all axes in this order; if one axis fails it continues with the others and prints `Resultado homing: X=... Y=... Z=...` (cnc_limits.cpp:356-393):
 
 1. **Z axis first** (homes to MAX - raises Z up)
 2. **X axis** (homes to MIN)

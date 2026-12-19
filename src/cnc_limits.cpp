@@ -356,47 +356,34 @@ bool limits_homming_axis(int axis) {
 bool limits_home_all(void) {
     printf("Homing all axes...\n");
     bool ok = true;
+    bool result[3] = { false, false, false };
 
-    // Home Z first (raise up), then X, then Y. Si un eje falla, se detiene
-    // el ciclo para no mover los demas a ciegas.
-    if (limits_homming_axis(2)) {
-        printf("Z axis homed\n");
-    } else {
-        printf("Z axis homing failed\n");
-        ok = false;
-    }
-    if (!ok) {
-        stepper_set_enable(false);
-        gcode_sync_position();
-        printf("Homing con errores\n");
-        return false;
-    }
-
-    // Small delay between axes
-    gpio_hal_delay_ms(500);
-
-    if (limits_homming_axis(0)) {
-        printf("X axis homed\n");
-    } else {
-        printf("X axis homing failed\n");
-        ok = false;
-    }
-    if (!ok) {
-        stepper_set_enable(false);
-        gcode_sync_position();
-        printf("Homing con errores\n");
-        return false;
+    // Home Z first (raise up), then X, then Y. Si un eje falla se continua
+    // con los demas para informar el estado de cada uno; el ciclo termina
+    // con error si alguno fallo. Solo el estop detiene el ciclo completo.
+    const int order[3] = { 2, 0, 1 };
+    const char* names[3] = { "X", "Y", "Z" };
+    for (int k = 0; k < 3; k++) {
+        int axis = order[k];
+        if (stepper_estop_triggered()) {
+            printf("Homing detenido por PARO DE EMERGENCIA\n");
+            ok = false;
+            break;
+        }
+        result[axis] = limits_homming_axis(axis);
+        if (result[axis]) {
+            printf("%s axis homed\n", names[axis]);
+        } else {
+            printf("%s axis homing failed\n", names[axis]);
+            ok = false;
+        }
+        if (k < 2) gpio_hal_delay_ms(500);
     }
 
-    gpio_hal_delay_ms(500);
-
-    if (limits_homming_axis(1)) {
-        printf("Y axis homed\n");
-    } else {
-        printf("Y axis homing failed\n");
-        ok = false;
-    }
-
+    printf("Resultado homing: X=%s Y=%s Z=%s\n",
+           result[0] ? "OK" : "FALLO",
+           result[1] ? "OK" : "FALLO",
+           result[2] ? "OK" : "FALLO");
     gcode_sync_position();
     stepper_set_enable(false);   // liberar drivers al terminar el homing
     printf(ok ? "All axes homed\n" : "Homing con errores\n");
