@@ -1,15 +1,21 @@
 #include "menu.h"
 #include "config.h"
 #include "beep.h"
+#include "serial_comm.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <dirent.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/select.h>
+#include <sys/types.h>
+#include <dirent.h>
 
 // Estado del menu
 static bool g_menu_running = false;
+
+// Declaración externa del objeto serial (definido en main.cpp)
+extern SerialComm serial;
 
 // Lista de archivos del directorio GCODE_DIR (maximo 64)
 #define MAX_FILES 64
@@ -497,42 +503,97 @@ void menu_run(void) {
     g_menu_running = true;
     char buf[32];
 
-    while (g_menu_running) {
-        app_refresh_display();
-        print_main_menu();
-        if (!read_line("CNC> ", buf, sizeof(buf))) {
-            printf("\nFin de entrada (EOF). Saliendo del menu.\n");
-            g_menu_running = false;
-            break;
-        }
-        if (buf[0] == '\0') continue;
+    // Initialize serial ncSender protocol if configured
+    if (cnf.serial_port[0] != '\0' && strcmp(cnf.serial_port, "-1") != 0) {
+        // Open serial port
+        char port[64];
+        snprintf(port, sizeof(port), "/dev/%s", cnf.serial_port);
+        serial.open(port, 115200);
+        // Send soft reset as first ncSender command
+        serial.writeByte(0x18);
+        usleep(50000);  // 50ms delay
+    }
 
-        int opt = atoi(buf);
-        switch (opt) {
-            case 1: show_status(); beep_ok(); break;
-            case 2: action_home_all(); beep_ok(); break;
-            case 3: action_home_axis(); beep_ok(); break;
-            case 4: action_jog(); beep_ok(); break;
-            case 5: action_set_origin(); beep_ok(); break;
-            case 6: action_goto_origin(); beep_ok(); break;
-            case 7: action_run_file(); beep_ok(); break;
-            case 8: action_config(); beep_ok(); break;
-            case 9: action_limits(); beep_ok(); break;
-            case 10: action_wcs(); beep_ok(); break;
-            case 0: {
-                beep_exit();
-                printf("Saliendo. Apagando motores...\n");
-                gcode_parser_shutdown();
-                stepper_set_enable(false);
-                oled.clear();
-                oled.update();
+    while (g_menu_running) {
+        // Check if serial port is available using available()
+        if (serial.isOpen() && serial.available(10)) {
+            // Read available serial data
+            uint8_t sbuf[256];
+            int n = serial.read(sbuf, sizeof(sbuf));
+            if (n > 0) {
+                // Parse ncSender commands and send responses
+                // Handle common ncSender commands
+                if (strncmp((char*)sbuf, "$G", 2) == 0) {
+                    // Report G-code mode settings
+                    char response[128];
+                    snprintf(response, sizeof(response),
+                        "$G=G21 G17 G40 G80 G90 M03 S0\n");
+                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
+                } else if (strncmp((char*)sbuf, "$#", 2) == 0) {
+                    // Report parameter values
+                    char response[128];
+                    snprintf(response, sizeof(response),
+                        "$#=X Steps:%.1f Y Steps:%.1f Z Steps:%.1f\n",
+                        cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
+                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
+                } else if (strncmp((char*)sbuf, "$$", 2) == 0) {
+                    // Report all settings
+                    char response[256];
+                    snprintf(response, sizeof(response),
+                        "$$=G21 G17 G40 G80 G90 X:%.1f Y:%.1f Z:%.1f F:1000\n",
+                        cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
+                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
+                } else if (strncmp((char*)sbuf, "$N", 2) == 0) {
+                    // Line number setting - extract and process
+                    // int line_num = atoi((char*)sbuf + 2);
+                }
+            }
+        }
+
+        // Check stdin (original menu handling) using select
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(0, &fds);
+        struct timeval timeout;
+        timeout.tv_sec = 0;
+        timeout.tv_usec = 10000;  // 10ms timeout
+        int activity = select(1, &fds, NULL, NULL, &timeout);
+
+        if (activity > 0) {
+            if (!read_line("CNC> ", buf, sizeof(buf))) {
+                printf("\nFin de entrada (EOF). Saliendo del menu.\n");
                 g_menu_running = false;
                 break;
             }
-            default:
-                beep_error();
-                printf("Opcion invalida. Elija 0-10.\n");
-                break;
+            if (buf[0] == '\0') continue;
+
+            int opt = atoi(buf);
+            switch (opt) {
+                case 1: show_status(); beep_ok(); break;
+                case 2: action_home_all(); beep_ok(); break;
+                case 3: action_home_axis(); beep_ok(); break;
+                case 4: action_jog(); beep_ok(); break;
+                case 5: action_set_origin(); beep_ok(); break;
+                case 6: action_goto_origin(); beep_ok(); break;
+                case 7: action_run_file(); beep_ok(); break;
+                case 8: action_config(); beep_ok(); break;
+                case 9: action_limits(); beep_ok(); break;
+                case 10: action_wcs(); beep_ok(); break;
+                case 0: {
+                    beep_exit();
+                    printf("Saliendo. Apagando motores...\n");
+                    gcode_parser_shutdown();
+                    stepper_set_enable(false);
+                    oled.clear();
+                    oled.update();
+                    g_menu_running = false;
+                    break;
+                }
+                default:
+                    beep_error();
+                    printf("Opcion invalida. Elija 0-10.\n");
+                    break;
+            }
         }
     }
 }

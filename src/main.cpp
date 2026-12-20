@@ -25,6 +25,7 @@
 
 // Global instances
 OledDriver oled;
+SerialComm serial;
 
 // System state enumeration
 typedef enum {
@@ -89,7 +90,6 @@ static void app_init_hardware(void) {
 
     // Initialize serial communication for ncSender compatibility
     printf("Initializing serial communication...\n");
-    SerialComm serial;
     if (cnf.serial_port[0] == '\0' || strcmp(cnf.serial_port, "-1") == 0) {
         printf("Serial communication disabled (no port configured)\n");
     } else {
