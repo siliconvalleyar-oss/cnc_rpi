@@ -391,6 +391,7 @@ static void action_config(void) {
         printf(" 3) Feed por defecto (%.1f mm/min)\n", cnf.default_feed);
         printf(" 4) Feed override (actual %d%%)\n", stepper_get_feed_override());
         printf(" 5) Guardar configuracion en cnc.conf\n");
+        printf(" 6) Puerto serial ncSender\n");
         printf(" 0) Volver\n");
 
         char buf[32];
@@ -430,6 +431,28 @@ static void action_config(void) {
                     printf("Configuracion guardada en cnc.conf\n");
                 else
                     printf("No se pudo guardar cnc.conf\n");
+                break;
+            }
+            case 6: {
+                printf("Puerto serial actual: %s\n", cnf.serial_port[0] == '\0' ? "no configurado" : cnf.serial_port);
+                printf(" 1) ttyAMA0 (RPi 3/4/5)\n");
+                printf(" 2) ttyS0 (compatibilidad)\n");
+                printf(" 3) Deshabilitar\n");
+                printf(" 4) Ingresar puerto personalizado\n");
+                printf(" 0) Volver\n");
+                int s = ask_int("Opcion: ", 0);
+                if (s == 1) snprintf(cnf.serial_port, sizeof(cnf.serial_port), "ttyAMA0");
+                else if (s == 2) snprintf(cnf.serial_port, sizeof(cnf.serial_port), "ttyS0");
+                else if (s == 3) snprintf(cnf.serial_port, sizeof(cnf.serial_port), "-1");
+                else if (s == 4) {
+                    char port[32];
+                    printf("Ingrese nombre de puerto (ej. ttyAMA0): ");
+                    if (read_line("", port, sizeof(port)) && port[0] != '\0') {
+                        snprintf(cnf.serial_port, sizeof(cnf.serial_port), "%s", port);
+                    }
+                }
+                printf("Puerto serial configurado: %s\n", cnf.serial_port);
+                app_refresh_display();
                 break;
             }
             case 0:

@@ -20,6 +20,9 @@
 #include "gcode.h"
 #include "menu.h"
 
+// Serial communication for ncSender compatibility
+#include "serial_comm.h"
+
 // Global instances
 OledDriver oled;
 
@@ -82,6 +85,22 @@ static void app_init_hardware(void) {
         // Continue with limited functionality
     } else {
         printf("GPIO HAL initialized\n");
+    }
+
+    // Initialize serial communication for ncSender compatibility
+    printf("Initializing serial communication...\n");
+    SerialComm serial;
+    if (cnf.serial_port[0] == '\0' || strcmp(cnf.serial_port, "-1") == 0) {
+        printf("Serial communication disabled (no port configured)\n");
+    } else {
+        char port[64];
+        snprintf(port, sizeof(port), "/dev/%s", cnf.serial_port);
+        if (serial.open(port, 115200)) {
+            printf("Serial port %s opened at 115200 baud\n", port);
+            // Soft reset is sent in init_ncsender_protocol()
+        } else {
+            printf("Warning: could not open serial port %s\n", port);
+        }
     }
 
     // Initialize OLED display (I2C via /dev/i2c-1)

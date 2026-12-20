@@ -159,6 +159,10 @@ typedef struct {
 
     // Archivos
     char gcode_dir[128];
+
+    // Puerto serie para compatibilidad ncSender
+    // Ejemplos: "ttyAMA0", "ttyS0", "-1" para deshabilitado
+    char serial_port[32];
 } CncConfig;
 
 // Runtime configuration (defined in main.cpp, editable from the console menu)
