@@ -10,7 +10,7 @@ import sys
 
 def main():
     # Configuration
-    port = "/dev/ttyS0"  # or "/dev/ttyAMA0"
+    port = "/dev/ttyAMA0"  # or "/dev/ttyAMA0"
     baud_rate = 115200
     timeout = 5
     
