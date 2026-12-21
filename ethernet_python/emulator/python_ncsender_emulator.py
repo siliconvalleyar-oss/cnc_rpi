@@ -1,6 +1,6 @@
 """
 Python ncSender Emulator for Raspberry Pi CNC Controller
-Communicates via /dev/ttyS0 or /dev/ttyAMA0 at 115200 baud
+Communicates via /dev/ttyS0 or /dev/ttyS0 at 115200 baud
 Sends the ncSender handshake sequence and responds to status queries.
 """
 
@@ -10,7 +10,7 @@ import sys
 
 def main():
     # Configuration
-    port = "/dev/ttyAMA0"  # or "/dev/ttyAMA0"
+    port = "/dev/ttyS0"  # or "/dev/ttyS0"
     baud_rate = 115200
     timeout = 5
     
@@ -89,7 +89,7 @@ def main():
         
     except serial.SerialException as e:
         print(f"Error: Could not open serial port {port}: {e}")
-        print("   Try /dev/ttyAMA0 instead of /dev/ttyS0")
+        print("   Try /dev/ttyS0 instead of /dev/ttyS0")
         sys.exit(1)
     except KeyboardInterrupt:
         print("\nInterrupted by user")
