@@ -196,13 +196,27 @@ bool OledDriver::init() {
 
     // Crear el expansor PCF8574 para control de pins DC y RES del SSD1306.
     // La direccion por defecto es 0x27 (jumper A0=A1=A2=GND).
+    // Seguimos el patron del codigo de referencia LCDH4478_CFAH2004A_PCF8574
     try {
         pcf8574 = new PCF8574(OLED_I2C_DEV, PCF8574_ADDR);
+        if (!pcf8574) {
+            std::cerr << "OLED: PCF8574 creado nulo" << std::endl;
+            return false;
+        }
+        // Inicializacion basica del PCF8574 (todos pines low, sin backlight)
+        // Esto asegura un estado conocido antes de la secuencia OLED
+        pcf8574->write(0x00);
+        // Pequeña espera para estabilizacion (patron del codigo de referencia)
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 50000L;  // 50 ms
+        nanosleep(&ts, nullptr);
     } catch (const std::exception& e) {
         std::cerr << "OLED: no se pudo inicializar PCF8574 en " << OLED_I2C_DEV
                   << " 0x" << std::hex << (int)PCF8574_ADDR << std::dec
                   << ": " << e.what() << std::endl;
         pcf8574 = nullptr;
+        return false;
     }
 
     // Espera de encendido del panel (SSD1306 necesita ~100 ms tras VDD).
