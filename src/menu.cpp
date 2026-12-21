@@ -1,4 +1,6 @@
 #include "menu.h"
+#include "lcd/lcd.hpp"
+extern LCD lcd;
 #include "config.h"
 #include "beep.h"
 #include "serial_comm.h"
@@ -169,7 +171,7 @@ static void show_status(void) {
                limits_min_triggered(a) ? "TRIG" : "ok",
                limits_max_triggered(a) ? "TRIG" : "ok");
     }
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_home_all(void) {
@@ -181,7 +183,7 @@ static void action_home_all(void) {
         printf("Homing terminado. Origen de trabajo XY fijado en la posicion actual (Z en maquina).\n");
     else
         printf("ERROR: homing incompleto. Revise los finales de carrera y la configuracion.\n");
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_home_axis(void) {
@@ -195,7 +197,7 @@ static void action_home_axis(void) {
     stepper_set_enable(false);
     sync_parser_to_stepper();
     printf("Homing eje %s: %s\n", g_axis_names[a], ok ? "OK" : "TIMEOUT");
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_jog(void) {
@@ -230,7 +232,7 @@ static void action_jog(void) {
 
     p = stepper_get_position();
     printf("Posicion nueva: X=%.2f Y=%.2f Z=%.2f mm\n", p.x, p.y, p.z);
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_set_origin(void) {
@@ -238,7 +240,7 @@ static void action_set_origin(void) {
     gcode_set_origin_here();   // Ajusta solo el offset de trabajo, no mueve ni pisa MPos
     sync_parser_to_stepper();
     printf("Origen de trabajo fijado (la posicion de maquina no cambia).\n");
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_goto_origin(void) {
@@ -261,7 +263,7 @@ static void action_goto_origin(void) {
     stepper_set_enable(false);
     sync_parser_to_stepper();
     printf(ok ? "En origen de trabajo.\n" : "Movimiento detenido por final de carrera.\n");
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_run_file(void) {
@@ -283,12 +285,12 @@ static void action_run_file(void) {
     char path[512];
     snprintf(path, sizeof(path), "%s%s", cnf.gcode_dir, g_files[idx - 1]);
     printf("Ejecutando %s ...\n", path);
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 
     bool ok = gcode_parser_process_file(path);
     sync_parser_to_stepper();
     printf("Archivo %s: %s\n", g_files[idx - 1], ok ? "OK" : "con errores");
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_wcs(void) {
@@ -346,7 +348,7 @@ static void action_wcs(void) {
             printf("Offset %s actualizado.\n", wname);
         }
     }
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_limits(void) {
@@ -385,7 +387,7 @@ static void config_edit_axis_value(const char* title, float* (*ptr_fn)(int)) {
             }
         }
     }
-    app_refresh_display();
+    lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
 }
 
 static void action_config(void) {
@@ -429,7 +431,7 @@ static void action_config(void) {
                 else if (p == 4) pct = ask_int("Porcentaje (10-200): ", 100);
                 stepper_set_feed_override(pct);
                 printf("Feed override: %d%%\n", stepper_get_feed_override());
-                app_refresh_display();
+                lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
                 break;
             }
             case 5: {
@@ -458,7 +460,7 @@ static void action_config(void) {
                     }
                 }
                 printf("Puerto serial configurado: %s\n", cnf.serial_port);
-                app_refresh_display();
+                lcd.clear(); lcd.home(); lcd.writeString("CNC"); lcd.setCursor(0,1); lcd.writeString("Running");;
                 break;
             }
             case 0:
@@ -540,8 +542,8 @@ void menu_run(void) {
                     printf("Saliendo. Apagando motores...\n");
                     gcode_parser_shutdown();
                     stepper_set_enable(false);
-                    oled.clear();
-                    oled.update();
+                    lcd.clear();
+                    lcd.home(); lcd.writeString("Menu");;
                     g_menu_running = false;
                     break;
                 }
