@@ -1,0 +1,104 @@
+;=========================================
+; DRILLING GCODE PARA PCB 50mm x 50mm (FR4 1.6mm)
+;=========================================
+; Maquina: CNC Controller RPi - Z positive downward after home
+; NOTA: Este archivo asume que el homing de Z ya se hizo (Z en maximo)
+;       o se usara con require_homing=0 y origen fijado manualmente.
+; Unidades: mm (G21)
+; Posicionamiento: Absolute (G90)
+; -----------------------------------------
+; Configuracion:
+;   - Broca: 0.8mm (unica herramienta, sin cambios M6)
+;   - Via: 3.0mm entre holes
+;   - Profundidad: 1.5mm (penetracion en la placa 1.6mm)
+;   - Z=0 en la superficie DESPUÉS del homing (Z homes to MAX, luego origin)
+; -----------------------------------------
+; Para ejecutar sin homing previo, usar la opcion 5 del menu para fijar origen:
+;   Opcion 5) Fijar origen de trabajo en la posicion actual
+G90                              ; Absolute positioning
+G21                              ; Set units to mm
+M3 S600                          ; Spindle on (600 RPM)
+; Z0 ya debe estar en la superficie si se hizo homing previamente.
+; Si no hay homing, la posicion actual es la de referencia.
+G0 X0 Y0                         ; Posicion inicial (centro o esquina)
+G0 Z0                            ; Ensure Z at surface level
+
+;=== GRID DE HOLES PARA PCB 50x50mm ===
+; Diseno: 50mm x 50mm FR4 1.6mm
+; Holes diameter: 0.8mm
+; Pitch (espaciado): 3.0mm
+; Filas: 4x4 holes (16 holes total)
+; Area de uso: centro de la placa
+
+; Row 1
+G0 X22.0 Y22.0
+G1 Z-1.5 F30                     ; Drill hole (Z=0 a Z=-1.5)
+G0 Z0                            ; Retract to surface
+
+G0 X28.0 Y22.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X34.0 Y22.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X40.0 Y22.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+; Row 2
+G0 X22.0 Y28.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X28.0 Y28.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X34.0 Y28.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X40.0 Y28.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+; Row 3
+G0 X22.0 Y34.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X28.0 Y34.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X34.0 Y34.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X40.0 Y34.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+; Row 4
+G0 X22.0 Y40.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X28.0 Y40.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X34.0 Y40.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+G0 X40.0 Y40.0
+G1 Z-1.5 F30                     ; Drill hole
+G0 Z0
+
+; Finish: return to origin and turn off spindle
+G0 X0 Y0
+M5 S0                              ; Spindle off
+M30                                ; Program end

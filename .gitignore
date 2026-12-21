@@ -33,3 +33,11 @@ firmware/lpc1769/build/
 # Python
 __pycache__/
 *.pyc
+
+tmp/
+
+tmp2/
+
+
+# Cuentas de trabajo persistentes (G54..G59)
+wcs.conf

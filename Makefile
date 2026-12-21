@@ -8,6 +8,7 @@
 #                          (aarch64 → ARM32 arm-linux-gnueabihf)
 #   make crossover32    -> compilación cruzada ARM 32-bit (arm-linux-gnueabihf)
 #   make crossover64    -> compilación cruzada ARM 64-bit (aarch64-linux-gnu)
+#   make test           -> pruebas host-side (sin hardware, sin GPIO real)
 #   make run            -> ejecuta el binario con sudo (requiere acceso al HW)
 #                          (usa la app con --version: make run ARGS="--version")
 #   make clean          -> elimina objetos y binario
@@ -34,7 +35,7 @@ TARGET    := App
 BINARY    := $(BIN_DIR)/$(TARGET)
 
 # --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
+SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
 # Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
 
@@ -63,14 +64,14 @@ endif
 
 # --- Flags comunes ------------------------------------------------------------
 # -DVERSION para mostrar la versión en tiempo de compilación (macro).
-CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled
+CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled -I$(INC_DIR)/core -I. -I$(SRC_DIR)
 
 # Estándar C++17 y advertencias. sin -Werror para no romper el build.
 CXXFLAGS += -std=c++17 -Wall -Wextra -O2
 
 # Librerías necesarias: matemáticas (usada por los gráficos del OLED).
 # Nota: el acceso I2C se realiza por /dev/i2c-N (ioctl), sin depender de bcm2835.
-LIBS := -lbcm2835 -lm
+LIBS := -lm -pthread
 
 # --- Detección de arquitectura local para compilación cruzada automática ------
 # uname -m → aarch64 / armv7l / x86_64 / i686 / ...
@@ -95,7 +96,7 @@ else
 endif
 
 # --- Objetivos por defecto ---------------------------------------------------
-.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info
+.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test test
 
 all: $(BINARY)
 
@@ -115,9 +116,24 @@ $(BINARY): $(OBJS)
 
 # --- Objetivos auxiliares -----------------------------------------------------
 
+# Prueba aislada del OLED (sin motores, limites ni menu).
+OLED_TEST_BIN := $(BIN_DIR)/oled_test
+oled_test: $(SRC_DIR)/oled_test.cpp $(SRC_DIR)/oled_driver.cpp
+	@mkdir -p $(BIN_DIR)
+	$(CC) -I$(INC_DIR) -I$(INC_DIR)/oled -std=c++17 -Wall -Wextra -O2 $^ -lm -o $(OLED_TEST_BIN)
+	@echo "Compilado: $(OLED_TEST_BIN)"
+
+# Pruebas host-side del parser, configuracion y WCS (no usan GPIO real).
+TEST_BIN := $(BIN_DIR)/test_runner
+test:
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(CXXFLAGS) tests/test_main.cpp src/gcode.cpp src/config.cpp src/stepper.cpp src/gpio_hal.cpp src/cnc_limits.cpp $(LDFLAGS) $(LIBS) -o $(TEST_BIN)
+	@echo "Ejecutando pruebas: $(TEST_BIN)"
+	./$(TEST_BIN)
+
 # Limpia objetos y binario.
 clean:
-	rm -rf $(BUILD_DIR) $(BINARY)
+	rm -rf $(BUILD_DIR) $(BINARY) $(TEST_BIN)
 	@echo "Limpieza completada."
 
 # Limpia objetos, binario y sysroot cruzado descargado.
