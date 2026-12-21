@@ -276,3 +276,124 @@ minicom -D /dev/ttyS0 -b 115200
 Este documento y el código fuente están bajo la misma licencia que el proyecto base. El conocimiento de los protocolos ncSender se usa para garantizar compatibilidad sin copiar código con derechos de autor.
 
 *Documento generado para el proyecto CNC Raspberry Pi con compatibilidad ncSender.*
+
+## 11. Comunicación por Ethernet (ncSender over TCP)
+
+### 11.1 Descripción
+
+El controlador CNC de Raspberry Pi también soporta comunicación a través de Ethernet/TCP, permitiendo que ncSender (u otro cliente) se conecte al controlador a través de la red en lugar de un puerto serie USB/UART directo. Esto es útil cuando el Raspberry Pi está conectado a una red y se quiere controlar desde un PC cliente.
+
+### 11.2 Servidor TCP grbl_tcp_server6.py
+
+El programa `grbl_tcp_server6.py` se ejecuta en la Raspberry Pi y:
+
+- Escucha en `0.0.0.0:2323` (todas las interfaces, puerto 2323)
+- Acepta conexiones TCP entrantes de clientes ncSender
+- Procesa la secuencia de inicialización ncSender sobre la conexión TCP
+- Responde con formatos de greeting y reportes de estado compatibles con ncSender
+
+### 11.3 Secuencia de conexión y inicialización sobre Ethernet
+
+Cuando ncSender se conecta al servidor TCP (192.168.1.x:2323), la secuencia es:
+
+1. **Conexión establecida**: El cliente se conecta al puerto 2323 del Raspberry Pi
+2. **Soft reset inmediato**: El cliente envía el byte `0x18` (0x18 = Ctrl+X) inmediatamente después de conectar
+3. **Lectura de greeting**: El cliente lee la respuesta del servidor para identificar el firmware
+4. **Secuencia de comandos de inicialización**: El cliente envía `$G`, `$#`, `$$`, `$N0` (igual que por UART)
+5. **Polling de estado**: El cliente solicita reportes de estado cada ~100ms
+
+### 11.4 Comandos soportados sobre TCP
+
+Todos los comandos soportados por la interfaz UART también funcionan sobre TCP:
+
+| Comando | Formato | Descripción |
+|---------|---------|-------------|
+| Soft reset | `\x18` | Reinicia el controlador (primer comando en conectar) |
+| Ver modos G-code | `$G` | Retorna `[GC:G0 G17 G21 G90 G94 M5 M9 T0 F0 S0]` |
+| Ver parámetros | `$#` | Retorna `[PARAM:name=value]` para cada parámetro |
+| Ver todas configuraciones | `$$` | Retorna pares key:value de todos los settings |
+| Establecer línea inicial | `$N0` | Establece número de línea inicial en 0 |
+| Homing | `$H` | Homing de todos los ejes |
+| M-codes | `M3 S<rpm>`, `M5`, `M8`, `M9`, etc. | Control de husillo y refrigerante |
+| Feed hold | `!` | Detiene inmediatamente el movimiento |
+| Resume | `~` | Reanuda el movimiento después de hold |
+| Jogging | `$J=X10 F100` | Movimiento manual por eje |
+| Coordenadas | `G54`, `G90`, `G91`, `$13=0/1` | Configuración de coordenadas |
+
+### 11.5 Formato de mensajes
+
+Los mensajes se transmiten sobre TCP como flujos de bytes, mismos formato que por UART:
+
+- Los comandos se envían como cadenas de texto terminadas en `\r\n` (CR+LF)
+- Las respuestas llegan como líneas de texto terminadas en `\r\n`
+- El byte `0x18` debe ser el primer byte enviado después de establecer la conexión
+
+Ejemplo de intercambio hexadecimal (del log capturado):
+
+```
+[>] Enviando: 47 72 62 6c 20 31 2e 31 68 20 5b 27 24 27 20 66 6f 72 20 68 65 6c 70 5d 0d 0a
+[<] Recibido (1 bytes): 18
+[*] Soft-Reset (0x18). Reenviando saludo GRBL.
+[>] Enviando: 47 72 62 6c 20 31 2e 31 68 20 5b 27 24 27 20 66 6f 72 20 68 65 6c 70 5d 0d 0a
+[<] Recibido (3 bytes): 24 47 0a
+[*] Comando: '$G'
+```
+
+### 11.6 Ejemplo de conexión y comandos
+
+Desde la captura de log del servidor grbl_tcp_server6.py:
+
+```
+[+] Conexión desde 192.168.1.39:43750
+[>] Enviando: 47 72 62 6c 20 31 2e 31 68 20 5b 27 24 27 20 66 6f 72 20 68 65 6c 70 5d 0d 0a
+[<] Recibido (1 bytes): 18
+[*] Soft-Reset (0x18). Reenviando saludo GRBL.
+[>] Enviando: 47 72 62 6c 20 31 2e 31 68 20 5b 27 24 27 20 66 6f 72 20 68 65 6c 70 5d 0d 0a
+[<] Recibido (3 bytes): 24 47 0a
+[*] Comando: '$G'
+```
+
+### 11.7 Configuración de red
+
+Para que la comunicación Ethernet funcione:
+
+1. El Raspberry Pi debe tener activado el puerto serie/OVERLAY (aunque se usa Ethernet, algunos drivers pueden necesitarlo)
+2. El servidor `grbl_tcp_server6.py` debe estar en ejecución en la Raspberry Pi
+3. El cliente ncSender debe configurarse con la IP y puerto del Raspberry Pi
+4. El firewall debe permitir conexiones entrantes al puerto 2323
+
+```bash
+# Ejecutar servidor en Raspberry Pi
+python3 grbl_tcp_server6.py
+
+# El cliente ncSender se conectaría a:
+# IP: 192.168.1.x (dirección del Raspberry Pi)
+# Puerto: 2323
+```
+
+### 11.8 Diferencias entre UART y Ethernet
+
+| Aspecto | UART (/dev/ttyS0) | Ethernet (TCP 2323) |
+|---------|-------------------|---------------------|
+| Conexión | Physical serial cable | TCP/IP network |
+| Dirección | Puerto device | IP + puerto |
+| Secuencia inicial | `0x18` al abrir puerto | `0x18` después de conectar TCP |
+| Reconectar | Reabrir puerto | Reestablecer conexión TCP |
+| Latencia | Directa (baño 115200) | Depende de la red LAN |
+| Distancia | Corta (metros) | Larga (red local/internet) |
+
+### 11.9 Depuración en Ethernet
+
+Para depurar la comunicación TCP:
+
+```bash
+# Ejecutar servidor con verbose
+python3 grbl_tcp_server6.py
+
+# Usar nc/netcat para probar la conexión
+nc 192.168.1.x 2323
+
+# Ver logs del servidor
+# Los logs aparecen en consola donde se ejecuta el servidor
+# Formato: [TIME] [Level] [Componente] mensaje
+```

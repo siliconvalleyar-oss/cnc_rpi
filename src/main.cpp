@@ -7,6 +7,8 @@
 #include <dirent.h>
 #include <signal.h>
 #include <pthread.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 // GPIO HAL header (GPIO por /dev/gpiochip, sin bcm2835)
 #include "gpio_hal.h"
@@ -295,6 +297,20 @@ static bool app_parse_args(int argc, char* argv[], bool* loaded_cfg) {
     return true;
 }
 
+// Evita dos instancias abriendo el mismo puerto serie y el mismo puerto TCP.
+static int app_single_instance_lock(void) {
+    static int fd = -1;
+    if (fd >= 0) return 0;
+    fd = open("/tmp/cnc_app.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        fd = -1;
+        return -1;
+    }
+    return 0;
+}
+
 // Main entry point
 int main(int argc, char* argv[]) {
     config_set_defaults(&cnf);
@@ -312,6 +328,11 @@ int main(int argc, char* argv[]) {
     // Register signal handlers for clean shutdown
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+
+    if (app_single_instance_lock() != 0) {
+        printf("Ya hay otra instancia de App en ejecucion. Saliendo.\n");
+        return 1;
+    }
 
     // Print version and build info
     printf("=== CNC Controller for Raspberry Pi ===\n");

@@ -28,9 +28,9 @@
 #define LIMIT_Z_MAX   20  // GPIO20 - Z end limit
 
 // Spindle and coolant outputs default pins (level configurable in cnc.conf)
-// GPIO14 y GPIO15 estan libres en el header de 40 pines.
-#define SPINDLE_PIN   14  // GPIO14 - Rele/SSR del husillo (M3/M4/M5)
-#define COOLANT_PIN   15  // GPIO15 - Rele/SSR del refrigerante (M7/M8/M9)
+// No usar GPIO14 (TXD) ni GPIO15 (RXD): son el UART ttyAMA0 de ncSender.
+#define SPINDLE_PIN   17  // GPIO17 (pin 11) - Rele/SSR del husillo (M3/M4/M5)
+#define COOLANT_PIN   12  // GPIO12 (pin 32) - Rele/SSR del refrigerante (M7/M8/M9)
 
 // Beep/buzzer de avisos del menu (activo en alto por defecto)
 #define BEEP_PIN      0   // GPIO0 - Buzzer del menu

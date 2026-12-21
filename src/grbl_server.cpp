@@ -70,6 +70,8 @@ struct Cmd {
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_hold{false};
 std::atomic<bool> g_homing{false};
+std::atomic<bool> g_jog_active{false};
+std::atomic<bool> g_jog_cancel{false};
 std::atomic<bool> g_report_inch{false};
 
 std::mutex g_qmu;
@@ -105,6 +107,7 @@ void build_status(std::string& out) {
     if (g_homing.load()) st = "Home";
     else if (stepper_estop_triggered()) st = "Alarm";
     else if (g_hold.load() || pr.paused) st = "Hold";
+    else if (g_jog_active.load()) st = "Jog";
     else if (pr.running || stepper_any_moving()) st = "Run";
 
     float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
@@ -165,7 +168,13 @@ void send_settings(const std::shared_ptr<Conn>& c) {
 
 // ---------------------- comandos $ -------------------------------------------
 
+bool is_jog_line(const std::string& line) {
+    if (line.size() < 3) return false;
+    return line[0] == '$' && toupper((unsigned char)line[1]) == 'J' && line[2] == '=';
+}
+
 void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
+    g_jog_cancel = false;
     double dx = 0.0, dy = 0.0, dz = 0.0, feed = cnf.default_feed;
     const char* p = line.c_str();
     while (*p) {
@@ -191,9 +200,18 @@ void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
         }
     }
     if (feed <= 0.0) feed = cnf.default_feed;
+    g_jog_active = true;
     bool ok = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, (float)feed);
+    g_jog_active = false;
     gcode_sync_position();
-    if (stepper_stop_requested()) return;
+    if (stepper_stop_requested()) {
+        if (g_jog_cancel.exchange(false)) {
+            // Cancelacion de jog (0x85): GRBL responde ok al jog cancelado.
+            stepper_clear_stop_request();
+            c->send("ok\r\n");
+        }
+        return;
+    }
     if (ok) c->send("ok\r\n");
     else c->send("error:1\r\n");
 }
@@ -263,7 +281,7 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
         handle_homing(c, line);
         return;
     }
-    if (line.compare(0, 3, "$J=") == 0) {
+    if (is_jog_line(line)) {
         handle_jog(c, line);
         return;
     }
@@ -312,6 +330,30 @@ void enqueue(const std::shared_ptr<Conn>& c, const std::string& line, bool reset
     g_qcv.notify_all();
 }
 
+void jog_cancel(const std::shared_ptr<Conn>& c) {
+    // Detener el jog activo y descartar los que estan en la cola.
+    if (g_jog_active.load()) {
+        g_jog_cancel = true;
+        stepper_request_stop();
+    }
+    std::deque<Cmd> cancelados;
+    {
+        std::lock_guard<std::mutex> lk(g_qmu);
+        for (auto it = g_q.begin(); it != g_q.end(); ) {
+            if (is_jog_line(trim_ws(it->line))) {
+                cancelados.push_back(*it);
+                it = g_q.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& cmd : cancelados) {
+        if (cmd.conn) cmd.conn->send("ok\r\n");
+    }
+    (void)c;
+}
+
 void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
                           std::string& line) {
     if (b == 0x18) {
@@ -321,7 +363,7 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
         gcode_request_stop();
         stepper_request_stop();
         enqueue(c, "", true);
-    } else if (b == '?') {
+    } else if (b == '?' || b == 0x87) {
         send_status(c);
     } else if (b == '!') {
         g_hold = true;
@@ -329,6 +371,26 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
     } else if (b == '~') {
         g_hold = false;
         gcode_request_hold(false);
+    } else if (b == 0x85) {
+        jog_cancel(c);
+    } else if (b == 0x90) {
+        stepper_set_feed_override(100);
+    } else if (b == 0x91) {
+        int v = stepper_get_feed_override() + 10;
+        if (v > 200) v = 200;
+        stepper_set_feed_override(v);
+    } else if (b == 0x92) {
+        int v = stepper_get_feed_override() - 10;
+        if (v < 10) v = 10;
+        stepper_set_feed_override(v);
+    } else if (b == 0x93) {
+        int v = stepper_get_feed_override() + 1;
+        if (v > 200) v = 200;
+        stepper_set_feed_override(v);
+    } else if (b == 0x94) {
+        int v = stepper_get_feed_override() - 1;
+        if (v < 10) v = 10;
+        stepper_set_feed_override(v);
     }
 }
 
@@ -361,11 +423,11 @@ void connection_reader(std::shared_ptr<Conn> c) {
         }
         for (ssize_t i = 0; i < n; i++) {
             unsigned char b = buf[i];
-            if (b == 0x18 || b == '?' || b == '!' || b == '~') {
+            if (b == 0x18 || b == '?' || b == '!' || b == '~' ||
+                (b >= 0x85 && b <= 0x94)) {
                 handle_realtime_byte(c, b, line);
                 continue;
             }
-            if (b == 0x85) continue;   // jog cancel: ignorado
             if (b == '\n' || b == '\r') {
                 if (!line.empty()) {
                     enqueue(c, line, false);
@@ -551,6 +613,7 @@ void grbl_server_stop(void) {
     if (!g_running.load()) return;
     g_running = false;
     g_hold = false;
+    g_jog_cancel = false;
     gcode_request_hold(false);
     gcode_request_stop();
     stepper_request_stop();

@@ -226,6 +226,26 @@ bool config_load(const char* path, CncConfig* c) {
     if (c->x_accel <= 0) c->x_accel = 300.0f;
     if (c->y_accel <= 0) c->y_accel = 300.0f;
     if (c->z_accel <= 0) c->z_accel = 300.0f;
+
+    // GPIO14/15 son TXD/RXD del UART (ttyAMA0/ttyS0). Si el servidor serie
+    // esta habilitado no se pueden usar como salidas/entradas: reclamarlos
+    // como GPIO deja el puerto serie sin comunicacion.
+    if (strcmp(c->serial_port, "-1") != 0) {
+        struct { const char* name; int* pin; } uart_pins[] = {
+            { "spindle_pin", &c->spindle_pin },
+            { "coolant_pin", &c->coolant_pin },
+            { "probe_pin",   &c->probe_pin },
+            { "beep_pin",    &c->beep_pin },
+            { "estop_pin",   &c->estop_pin },
+        };
+        for (const auto& up : uart_pins) {
+            if (*up.pin == 14 || *up.pin == 15) {
+                printf("AVISO cnc.conf: %s = GPIO%d es el UART (%s); se deshabilita (use -1 u otro GPIO)\n",
+                       up.name, *up.pin, c->serial_port);
+                *up.pin = -1;
+            }
+        }
+    }
     config_validate(c);
     return true;
 }
