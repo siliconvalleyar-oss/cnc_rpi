@@ -129,9 +129,67 @@ void app_init_hardware(void) {
 // Refresca el OLED con la posicion actual de los 3 ejes.
 // Se usa desde main, el menu de consola y el hilo de pantalla.
 void app_refresh_display_unlocked(void) {
-    // Note: LCD refresh is now handled differently to avoid flicker.
-    // Only update when needed, not on every loop iteration.
-    // OLED refresh is handled separately.
+    if (!g_display_available) return;
+
+    // Usar el display segun lo configurado
+    bool use_oled = (DISPLAY_TYPE == 1 || DISPLAY_TYPE == 2);
+
+    if (use_oled) {
+#if DISPLAY_TYPE == 1
+        // OLED: mostrar posiciones en linea simple
+        float px = stepper_get_position().x;
+        float py = stepper_get_position().y;
+        float pz = stepper_get_position().z;
+        char line[17];
+
+        // OLED clear + update cycle
+        oled.clear();
+
+        oled.print("CNC Controller", 0, 0);
+
+        snprintf(line, sizeof(line), "X:%.1f   ", px);
+        oled.print(line, 1);
+
+        snprintf(line, sizeof(line), "Y:%.1f   ", py);
+        oled.print(line, 2);
+
+        snprintf(line, sizeof(line), "Z:%.1f   ", pz);
+        oled.print(line, 3);
+
+        oled.update();
+#endif
+    } else {
+        // LCD: mostrar posiciones en display 20x4
+        // Evitar clear() cada refresh para prevenir parpadeo;
+        // solo actualizar las lineas de posiciones si cambiaron.
+        static float last_px = -1, last_py = -1, last_pz = -1;
+        CncPosition p = stepper_get_position();
+        if (fabs(p.x - last_px) > 0.1 || fabs(p.y - last_py) > 0.1 || fabs(p.z - last_pz) > 0.1) {
+            last_px = p.x; last_py = p.y; last_pz = p.z;
+
+            lcd.clear();
+
+            // Linea 0: Nombre
+            lcd.setCursor(0, 0);
+            lcd.writeString("CNC Controller");
+
+            // Linea 1: Posicion X
+            lcd.setCursor(0, 1);
+            char pos_buf[17];
+            snprintf(pos_buf, sizeof(pos_buf), "X:%.1f   ", p.x);
+            lcd.writeString(pos_buf);
+
+            // Linea 2: Posicion Y
+            lcd.setCursor(0, 2);
+            snprintf(pos_buf, sizeof(pos_buf), "Y:%.1f   ", p.y);
+            lcd.writeString(pos_buf);
+
+            // Linea 3: Posicion Z
+            lcd.setCursor(0, 3);
+            snprintf(pos_buf, sizeof(pos_buf), "Z:%.1f   ", p.z);
+            lcd.writeString(pos_buf);
+        }
+    }
 }
 
 // Show startup screen on OLED
