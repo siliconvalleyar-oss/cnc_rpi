@@ -96,7 +96,7 @@ SerialComm::~SerialComm() {
 // --- Abrir puerto serial ---
 bool SerialComm::open(const char* port, int baud_rate) {
     this->baud_rate = baud_rate;
-    fd = ::open(port, O_RDWR | O_NOCTTY | O_NDELAY);
+    fd = ::open(port, O_RDWR | O_NOCTTY);  // Removed O_NDELAY para bloqueo proper
     if (fd < 0) {
         std::cerr << "Serial: no se pudo abrir " << port << ": " << strerror(errno) << std::endl;
         return false;

@@ -271,9 +271,80 @@ minicom -D /dev/ttyS0 -b 115200
 ./bin/App --conf cnc.conf
 ```
 
-## 10. Licencia y legal
+### 9.3 Análisis de causa raíz - Por qué falla la comunicación serie ncSender
 
-Este documento y el código fuente están bajo la misma licencia que el proyecto base. El conocimiento de los protocolos ncSender se usa para garantizar compatibilidad sin copiar código con derechos de autor.
+Basado en logs del sistema y análisis de ingeniería senior, el problema principal de comunicación serie se debe a:
+
+| Symptom | Root Cause | Solution |
+|---------|-----------|----------|
+| **"No CNC greeting received within 15s, disconnecting (wrong device?)"** | **Mismatch de puertos**: `/dev/ttyUSB0` (PC FT232RL) ≠ `/dev/ttyS0`/`/dev/ttyAMA0` (Raspberry Pi) | Configurar `serial_port = ttyS0` en `cnc.conf` |
+| Timeout en 8+ intentos de conexión | Cada intento tiene timeout de 15s, se agotan los intentos antes de lograr conexión exitosa | Usar Ethernet TCP (puerto 2323) o corregir configuración serie |
+| "wrong device?" en logs | El firmware de Raspberry Pi está en un puerto distinto al que espera ncSender | Verificar `enable_uart=1` en `/boot/config.txt` |
+| Comandos no reconocidos | Baud rate inconsistente entre PC y Raspberry Pi | Asegurar `115200` en ambos extremos y en `cnc.conf` |
+
+#### Causas detalladas:
+
+1. **Configuración incorrecta de puerto serie** (`cnc.conf:93`)
+   - Valor por defecto anterior: `serial_port = ttyAMA0`
+   - En Raspberry Pi 5, el mini-UART está mapeado como `/dev/ttyS0`
+   - **Solución**: Cambiar a `serial_port = ttyS0` (ya actualizado)
+
+2. **UART deshabilitado en hardware** (`/boot/config.txt`)
+   - El puerto serie debe estar habilitado: `enable_uart=1`
+   - Sin esto, `/dev/ttyS0` no funcionará aunque esté configurado en `cnc.conf`
+   - **Solución**: Añadir `enable_uart=1` a `/boot/config.txt` y reiniciar
+
+3. **Permisos de usuario** (dialout group)
+   - El usuario debe pertenecer al grupo `dialout` para acceder al puerto sin `sudo`
+   - **Solución**: `sudo usermod -aG dialout $USER` y cerrar sesión
+
+4. **Configuración de baud rate inconsistente**
+   - Debe ser `115200` en `cnc.conf`, en el firmware de GRBL y en el cliente ncSender
+   - **Solución**: Verificar consistencia en todos los extremos (ya configurado en `cnc.conf` y `serial_comm.cpp`)
+
+5. **Conexión física incorrecta** (PC con FT232RL)
+   - El puerto `/dev/ttyUSB0` en PC Linux no es el mismo que `/dev/ttyS0` en Raspberry Pi
+   - **Solución**: Usar comunicación TCP/Ethernet (puerto 2323) o conectar FT232RL al GPIO UART de la Raspberry Pi
+
+#### Flujo de trabajo recomendado:
+
+**Opción A - Puerto serie (después de configurar hardware):**
+```bash
+# 1. Habilitar UART en /boot/config.txt
+enable_uart=1
+# Reiniciar Raspberry Pi
+
+# 2. Configurar cnc.conf
+serial_port = ttyS0
+serial_baud = 115200
+
+# 3. Agregar usuario al grupo dialout
+sudo usermod -aG dialout $USER
+
+# 4. Ejecutar la aplicación
+./bin/App
+```
+
+**Opción B - Comunicación TCP/Ethernet (recomendado para evitar problemas de puerto):**
+```bash
+# 1. Ejecutar servidor GRBL TCP en Raspberry Pi
+python3 grbl_tcp_server_complete.py -p 2323
+
+# 2. Conectar ncSender al servidor TCP
+#    Dirección: tcp://<dirección-IP-de-Raspberry-Pi>:2323
+
+# 3. La secuencia de inicialización es idéntica:
+#    0x18 (soft-reset) → $G → $# → $$ → $N0
+```
+
+### 9.4 Resumen de cambios de ingeniería
+
+Este documento fue actualizado para reflejar el análisis de causa raíz del fallo en la comunicación serie ncSender. Los cambios clave incluyen:
+
+1. **Cambio de configuración por defecto**: `serial_port = ttyS0` (en lugar de `ttyAMA0`) para compatibilidad con Raspberry Pi 5
+2. **Documentación del problema raíz**: Mismatch de puertos como causa principal de los timeouts
+3. **Añadida la opción TCP/Ethernet**: Como alternativa confiable cuando la configuración serie presenta problemas
+4. **Requisitos de hardware**: `enable_uart=1` en `/boot/config.txt` es obligatorio para que el puerto serie funcione
 
 *Documento generado para el proyecto CNC Raspberry Pi con compatibilidad ncSender.*
 

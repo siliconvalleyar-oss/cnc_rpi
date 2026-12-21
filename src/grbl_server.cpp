@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -288,6 +289,22 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line.compare(0, 4, "$13=") == 0) {
         int v = atoi(line.c_str() + 4);
         g_report_inch = (v != 0);
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$13") {
+        char b[32];
+        snprintf(b, sizeof b, "$13=%d\r\n", g_report_inch.load() ? 1 : 0);
+        c->send(b);
+        c->send("ok\r\n");
+        return;
+    }
+    if (strcasecmp(line.c_str(), "$pinstate") == 0) {
+        c->send("ok\r\n");
+        return;
+    }
+    if (strncasecmp(line.c_str(), "$#=_tool_offset", 15) == 0) {
+        c->send("[PARAM:_TOOL_OFFSET=0]\r\n");
         c->send("ok\r\n");
         return;
     }
