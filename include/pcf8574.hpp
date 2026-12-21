@@ -16,7 +16,8 @@ public:
 
     void write(uint8_t data);
 
-    uint8_t read();
+    // Ya no expone read() directamente. Se usa setBacklight/isBacklightOn.
+    // Se guarda el estado interno del backlight para evitar lecturas I2C.
 
     int getFd() const { return fd_; }
 
@@ -30,9 +31,12 @@ private:
     std::string i2c_device_;
     uint8_t address_;
 
+    // Guardamos el estado del backlight para evitar lecturas I2C.
+    // El PCF8574 devuelve el nivel real de los pines, no el ultimo valor escrito.
+    // Al guardar el estado en software, evitamos lecturas repetidas y problemas
+    // de consistencia si el dispositivo es reiniciado o el bus cambia.
     static constexpr uint8_t PCF8574_BACKLIGHT = 0x80;
-
-    void i2cWriteByte(uint8_t data);
+    uint8_t backlight_state_ = 0; // 0 = off, 1 = on
 };
 
 #endif // PCF8574_HPP
