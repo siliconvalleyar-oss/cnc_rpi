@@ -15,6 +15,12 @@
 #include "grbl_server.h"
 #include <sys/file.h>
 
+// Global configuration (defined once here, extern in others)
+CncConfig cnf;
+
+// LCD display (PCF8574 backpack at default address)
+LCD lcd("/dev/i2c-1", LCD_I2C_ADDR);
+
 // Prot forward declarations
 void app_init_hardware(void);
 void app_refresh_display_unlocked(void);
@@ -221,6 +227,12 @@ void app_display_thread_stop(void) {
         pthread_join(g_display_thread, NULL);
         g_display_thread = 0;
     }
+}
+
+void app_refresh_display(void) {
+    // Refresco sincronizado del display - llama al unlocked
+    // El hilo principal de display ya maneja su propio sincronismo
+    app_refresh_display_unlocked();
 }
 
 // Main entry point

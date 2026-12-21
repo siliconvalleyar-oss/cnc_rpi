@@ -1,5 +1,9 @@
 #ifndef _CONFIG_H_
 #define _CONFIG_H_
+#define SYS_IDLE 0
+#define SYS_RUNNING 1
+#define SYS_ALARM 2
+#define SYS_HOME 3
 
 #include <stdbool.h>
 
