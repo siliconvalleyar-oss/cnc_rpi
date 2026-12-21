@@ -328,6 +328,7 @@ StatusReportData SerialComm::sendCommandWithStatus(const char* command) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    return extract_status_from_response(response);
 }
 
 // Extract status from response string

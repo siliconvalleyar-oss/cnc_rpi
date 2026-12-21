@@ -22,6 +22,7 @@
 
 // Serial communication for ncSender compatibility
 #include "serial_comm.h"
+#include "grbl_server.h"
 
 // Global instances
 OledDriver oled;
@@ -54,6 +55,7 @@ static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
 static pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool g_display_running = false;
 static volatile bool g_display_available = false;
+static bool g_display_started = false;
 static pthread_t g_display_thread;
 static void app_refresh_display_unlocked(void);
 
@@ -88,20 +90,8 @@ static void app_init_hardware(void) {
         printf("GPIO HAL initialized\n");
     }
 
-    // Initialize serial communication for ncSender compatibility
-    printf("Initializing serial communication...\n");
-    if (cnf.serial_port[0] == '\0' || strcmp(cnf.serial_port, "-1") == 0) {
-        printf("Serial communication disabled (no port configured)\n");
-    } else {
-        char port[64];
-        snprintf(port, sizeof(port), "/dev/%s", cnf.serial_port);
-        if (serial.open(port, 115200)) {
-            printf("Serial port %s opened at 115200 baud\n", port);
-            // Soft reset is sent in init_ncsender_protocol()
-        } else {
-            printf("Warning: could not open serial port %s\n", port);
-        }
-    }
+    // El servidor GRBL (TCP 2323 y serie) se inicia en main() cuando el
+    // resto de subsistemas ya estan listos.
 
     // Initialize OLED display (I2C via /dev/i2c-1)
     printf("Initializing OLED display...\n");
@@ -220,12 +210,17 @@ static void app_display_thread_start(void) {
     if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
         g_display_running = false;
         printf("Warning: display refresh thread could not start\n");
+    } else {
+        g_display_started = true;
     }
 }
 
 static void app_display_thread_stop(void) {
     g_display_running = false;
-    pthread_join(g_display_thread, NULL);
+    if (g_display_started) {
+        pthread_join(g_display_thread, NULL);
+        g_display_started = false;
+    }
 }
 
 
@@ -335,6 +330,9 @@ int main(int argc, char* argv[]) {
     // Auto-home all axes on startup (respecting config)
     app_auto_home_start();
 
+    // Servidor GRBL para ncSender (TCP y serie)
+    grbl_server_start();
+
     // Initialize menu system and show initial axis positions
     printf("Initializing menu system...\n");
     menu_init();
@@ -346,6 +344,7 @@ int main(int argc, char* argv[]) {
 
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
+    grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
     app_display_thread_stop();   // Detener refresco del OLED
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs

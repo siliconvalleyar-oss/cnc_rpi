@@ -503,53 +503,9 @@ void menu_run(void) {
     g_menu_running = true;
     char buf[32];
 
-    // Initialize serial ncSender protocol if configured
-    if (cnf.serial_port[0] != '\0' && strcmp(cnf.serial_port, "-1") != 0) {
-        // Open serial port
-        char port[64];
-        snprintf(port, sizeof(port), "/dev/%s", cnf.serial_port);
-        serial.open(port, 115200);
-        // Send soft reset as first ncSender command
-        serial.writeByte(0x18);
-        usleep(50000);  // 50ms delay
-    }
+    // El protocolo ncSender/GRBL lo atiende grbl_server (TCP y serie).
 
     while (g_menu_running) {
-        // Check if serial port is available using available()
-        if (serial.isOpen() && serial.available(10)) {
-            // Read available serial data
-            uint8_t sbuf[256];
-            int n = serial.read(sbuf, sizeof(sbuf));
-            if (n > 0) {
-                // Parse ncSender commands and send responses
-                // Handle common ncSender commands
-                if (strncmp((char*)sbuf, "$G", 2) == 0) {
-                    // Report G-code mode settings
-                    char response[128];
-                    snprintf(response, sizeof(response),
-                        "$G=G21 G17 G40 G80 G90 M03 S0\n");
-                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
-                } else if (strncmp((char*)sbuf, "$#", 2) == 0) {
-                    // Report parameter values
-                    char response[128];
-                    snprintf(response, sizeof(response),
-                        "$#=X Steps:%.1f Y Steps:%.1f Z Steps:%.1f\n",
-                        cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
-                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
-                } else if (strncmp((char*)sbuf, "$$", 2) == 0) {
-                    // Report all settings
-                    char response[256];
-                    snprintf(response, sizeof(response),
-                        "$$=G21 G17 G40 G80 G90 X:%.1f Y:%.1f Z:%.1f F:1000\n",
-                        cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
-                    serial.write(reinterpret_cast<const uint8_t*>(response), strlen(response));
-                } else if (strncmp((char*)sbuf, "$N", 2) == 0) {
-                    // Line number setting - extract and process
-                    // int line_num = atoi((char*)sbuf + 2);
-                }
-            }
-        }
-
         // Check stdin (original menu handling) using select
         fd_set fds;
         FD_ZERO(&fds);

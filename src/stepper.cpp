@@ -34,6 +34,7 @@ static long g_probe_sim_count = 0;
 // Avance real medido y simulacion de paro de emergencia.
 static volatile float g_actual_feed = 0.0f;
 static bool g_estop_sim = false;
+static volatile bool g_stop_req = false;
 static CncStepperState g_stepper = {
     false, false, false,
     true, true, true,
@@ -106,6 +107,10 @@ bool stepper_estop_triggered(void) {
 void stepper_estop_sim_set(bool triggered) {
     g_estop_sim = triggered;
 }
+
+void stepper_request_stop(void) { g_stop_req = true; }
+void stepper_clear_stop_request(void) { g_stop_req = false; }
+bool stepper_stop_requested(void) { return g_stop_req; }
 
 float stepper_actual_feed_mm_min(void) {
     return g_actual_feed;
@@ -324,11 +329,13 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     int limit_axis = -1;
     int limit_side = 0;   // +1 = max, -1 = min
     bool estop_hit = false;
+    bool abort_hit = false;
     int64_t t_start = gpio_hal_time_ns();
     int64_t next_tick_ns = t_start;
 
     for (long tick = 0; tick < max_steps; tick++) {
-        // Paro de emergencia y finales de carrera en cada paso.
+        // Cancelacion (reset/stop serial), paro de emergencia y finales.
+        if (g_stop_req) { abort_hit = true; break; }
         if (stepper_estop_triggered()) { estop_hit = true; break; }
         for (int a = 0; a < 3; a++) {
             if (dir[a] == 0) continue;
@@ -389,7 +396,7 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     // Posicion final: si el movimiento termino completo se conserva la
     // posicion objetivo exacta en mm; si se detuvo por limite/estop, la
     // posicion real es la de los pasos alcanzados.
-    if (limit_hit || estop_hit) {
+    if (limit_hit || estop_hit || abort_hit) {
         update_position_from_steps();
     } else {
         g_position.x = (float)target_mm[0];
@@ -406,6 +413,11 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
 
+    if (abort_hit) {
+        printf("Movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
+               g_position.x, g_position.y, g_position.z);
+        return false;
+    }
     if (estop_hit) {
         stepper_set_enable(false);
         printf("*** PARO DE EMERGENCIA: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
@@ -551,6 +563,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     int64_t next_tick_ns = start_ns;
 
     for (long tick = 0; tick < max_steps; tick++) {
+        if (g_stop_req) { result = -5; break; }
         bool trig = stepper_probe_triggered();
         if (expect_triggered ? trig : !trig) { result = 1; break; }
         // Estop, timeout y finales de carrera en cada paso.
@@ -600,13 +613,15 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     probe_fill_position(&res);
     g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
-    const char* estado = result == -4 ? "PARO DE EMERGENCIA"
+    const char* estado = result == -5 ? "CANCELADA"
+                       : result == -4 ? "PARO DE EMERGENCIA"
                        : result == -1 ? "DETENIDA por limite"
                        : result == -2 ? "TIMEOUT"
                        : result == -3 ? "ERROR de configuracion"
                        : result == 1 ? (expect_triggered ? "CONTACTO" : "LIBERADA")
                        : (expect_triggered ? "sin contacto" : "sin liberar");
-    const char* err = result == -4 ? "estop"
+    const char* err = result == -5 ? "cancelada"
+                    : result == -4 ? "estop"
                     : result == -1 ? "limite"
                     : result == -2 ? "timeout"
                     : result == -3 ? "config" : "ninguno";
@@ -687,6 +702,7 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
 
     bool stopped = false;
     for (long i = 0; i < abs_steps; i++) {
+        if (g_stop_req) { stopped = true; break; }
         if (stepper_estop_triggered()) { stopped = true; break; }
         bool min_t = false, max_t = false;
         limits_axis_triggered(axis, &min_t, &max_t);
@@ -767,6 +783,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     long done = 0;
     bool hit = false;
     for (long i = 0; i < abs_steps; i++) {
+        if (g_stop_req) { if (error) *error = true; break; }
         if (stepper_estop_triggered()) { if (error) *error = true; break; }
         bool min_t = false, max_t = false;
         limits_axis_triggered(axis, &min_t, &max_t);

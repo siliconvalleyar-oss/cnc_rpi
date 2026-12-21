@@ -163,6 +163,9 @@ typedef struct {
     // Puerto serie para compatibilidad ncSender
     // Ejemplos: "ttyAMA0", "ttyS0", "-1" para deshabilitado
     char serial_port[32];
+
+    // Servidor GRBL TCP para ncSender (-1 o 0 = deshabilitado)
+    int  tcp_port;
 } CncConfig;
 
 // Runtime configuration (defined in main.cpp, editable from the console menu)

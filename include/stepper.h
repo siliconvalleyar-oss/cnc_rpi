@@ -125,6 +125,10 @@ float stepper_actual_feed_mm_min(void);
 
 // Paro de emergencia (estop_pin en cnc.conf; -1 = sin entrada).
 bool stepper_estop_triggered(void);
+// Solicitud de cancelacion (soft reset / stop desde serial o TCP).
+void stepper_request_stop(void);
+void stepper_clear_stop_request(void);
+bool stepper_stop_requested(void);
 // Simulacion para pruebas sin hardware.
 void stepper_estop_sim_set(bool triggered);
 void stepper_set_feed_override(int percent);

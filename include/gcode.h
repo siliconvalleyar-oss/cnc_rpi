@@ -71,4 +71,16 @@ int gcode_get_active_wcs(void);
 // Formatea la cuenta activa como texto: "G54" o "G54.1 P3".
 void gcode_wcs_format(int cs, char* out, int n);
 
+// --- Interfaz serial/TCP GRBL (ncSender) ---
+// Modo no interactivo: no pausa en M0/M1/M6 y usa los flags de hold/stop.
+void gcode_set_serial_mode(bool enabled);
+void gcode_request_hold(bool hold);
+void gcode_request_stop(void);
+void gcode_soft_reset(void);
+// Formatea modos modales: "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]"
+void gcode_format_gc(char* out, int n);
+// Formatea parametros $#: lineas [G54:...]...[PRB:...] con \r\n
+void gcode_format_params(char* out, int n);
+int gcode_get_tool(void);
+
 #endif // _GCODE_H_

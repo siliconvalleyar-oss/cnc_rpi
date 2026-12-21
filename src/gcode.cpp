@@ -75,6 +75,11 @@ char g_file_name[128] = "";
 volatile int g_total_lines = 0;
 volatile int64_t g_start_ns = 0;
 
+// Modo serial/TCP: sin pausas interactivas; hold y stop por flags.
+volatile bool g_serial_mode = false;
+volatile bool g_hold_req = false;
+volatile bool g_stop_req = false;
+
 struct Words {
     bool has[26];
     double v[26];
@@ -163,6 +168,7 @@ void drain_line(void) {
 
 // Espera Enter/'r' para seguir; 'q' cancela. Devuelve false si se cancelo.
 bool wait_user(const char* msg) {
+    if (g_serial_mode) return true;   // ncSender controla la pausa
     printf("\n%s\n", msg);
     fflush(stdout);
     drain_line();
@@ -189,6 +195,16 @@ bool wait_user(const char* msg) {
 // Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
 // Devuelve 1 = continuar, -1 = cancelar.
 int console_control_check(void) {
+    if (g_serial_mode) {
+        if (g_stop_req) return -1;
+        if (g_hold_req) {
+            g_paused = true;
+            while (g_hold_req && !g_stop_req) gpio_hal_delay_ms(10);
+            g_paused = false;
+            if (g_stop_req) return -1;
+        }
+        return 1;
+    }
     for (;;) {
         int c = read_ctrl_nb();
         if (c < 0) return 1;
@@ -869,7 +885,7 @@ LineResult exec_words(const Words& w) {
         for (int a = 0; a < 3; a++) {
             char L = (char)('X' + a);
             if (!H(w, L)) continue;
-            M.g92[a] = M.pos[a] - M.g5x[M.cs - 54][a] - M.tlo[a] - V(w, L) * unit;
+            M.g92[a] = M.pos[a] - M.g5x[wcs_index()][a] - M.tlo[a] - V(w, L) * unit;
         }
     }
     if (g28) {
@@ -905,6 +921,7 @@ LineResult exec_words(const Words& w) {
                                                    (float)(t[2] - M.pos[2]),
                                                    (float)M.feed, expect);
         gcode_sync_position();
+        if (pr.status == -5) return fail("Sonda cancelada");
         if (pr.status == -4) return fail("Sonda: paro de emergencia");
         if (pr.status == -3) return fail("Sonda: no configurada u ocupada (probe_pin = %d)", cnf.probe_pin);
         if (pr.status == -2)
@@ -1408,6 +1425,85 @@ void gcode_wcs_format(int cs, char* out, int n) {
 
 int gcode_get_active_wcs(void) {
     return M.cs;
+}
+
+void gcode_set_serial_mode(bool enabled) {
+    g_serial_mode = enabled;
+}
+
+void gcode_request_hold(bool hold) {
+    g_hold_req = hold;
+}
+
+void gcode_request_stop(void) {
+    g_stop_req = true;
+    g_stop = true;
+}
+
+void gcode_soft_reset(void) {
+    g_stop_req = false;
+    g_stop = false;
+    g_hold_req = false;
+    g_paused = false;
+    g_running = false;
+    g_sub_return = false;
+    g_pending_call = false;
+    modal_reset();
+    spindle_apply(false);
+    coolant_apply(false);
+    M.spindle = 0;
+    M.coolant = false;
+    for (int a = 0; a < 3; a++) M.tlo[a] = 0;
+    g_vars.clear();
+    gcode_sync_position();
+}
+
+int gcode_get_tool(void) {
+    return M.loaded_tool >= 0 ? M.loaded_tool : M.tool;
+}
+
+void gcode_format_gc(char* out, int n) {
+    if (!out || n <= 0) return;
+    const char* motion = "G0";
+    switch (M.motion) {
+        case 800: motion = "G80"; break;
+        case 810: motion = "G81"; break;
+        case 820: motion = "G82"; break;
+        case 830: motion = "G83"; break;
+        case 0: motion = "G0"; break;
+        case 10: motion = "G1"; break;
+        case 20: motion = "G2"; break;
+        case 30: motion = "G3"; break;
+        default: motion = "G0"; break;
+    }
+    snprintf(out, (size_t)n,
+             "[GC:%s G%d G%d G%d G94 M%d M%d T%d F%.0f S%.0f]",
+             motion, M.plane, M.metric ? 21 : 20, M.absolute ? 90 : 91,
+             M.spindle ? M.spindle : 5, M.coolant ? 8 : 9,
+             gcode_get_tool(), M.feed, M.spindle_speed);
+}
+
+void gcode_format_params(char* out, int n) {
+    if (!out || n <= 0) return;
+    int len = 0;
+    len += snprintf(out + len, (size_t)(n - len), "[G54:%.3f,%.3f,%.3f]\r\n",
+                    M.g5x[0][0], M.g5x[0][1], M.g5x[0][2]);
+    for (int i = 1; i < 6 && len < n; i++) {
+        len += snprintf(out + len, (size_t)(n - len), "[G%d:%.3f,%.3f,%.3f]\r\n",
+                        54 + i, M.g5x[i][0], M.g5x[i][1], M.g5x[i][2]);
+    }
+    if (len < n)
+        len += snprintf(out + len, (size_t)(n - len), "[G28:0.000,0.000,0.000]\r\n");
+    if (len < n)
+        len += snprintf(out + len, (size_t)(n - len), "[G30:%.3f,%.3f,%.3f]\r\n",
+                        M.g30[0], M.g30[1], M.g30[2]);
+    if (len < n)
+        len += snprintf(out + len, (size_t)(n - len), "[G92:%.3f,%.3f,%.3f]\r\n",
+                        M.g92[0], M.g92[1], M.g92[2]);
+    if (len < n)
+        len += snprintf(out + len, (size_t)(n - len), "[TLO:%.3f]\r\n", M.tlo[2]);
+    if (len < n)
+        snprintf(out + len, (size_t)(n - len), "[PRB:0.000,0.000,0.000:0]\r\n");
 }
 
 bool gcode_exec_line(const char* line) {

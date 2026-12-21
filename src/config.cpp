@@ -69,6 +69,7 @@ void config_set_defaults(CncConfig* c) {
 
     snprintf(c->gcode_dir, sizeof(c->gcode_dir), "%s", GCODE_DIR);
     snprintf(c->serial_port, sizeof(c->serial_port), "%s", "-1");
+    c->tcp_port = 2323;   // servidor GRBL TCP para ncSender
 }
 
 // ---------------------- utilidades de parseo --------------------------------
@@ -159,6 +160,7 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_B("estop_active_low", estop_active_low);
     ADD_S("gcode_dir", gcode_dir);
     ADD_S("serial_port", serial_port);
+    ADD_I("tcp_port", tcp_port);
 #undef ADD_F
 #undef ADD_B
 #undef ADD_I
@@ -219,6 +221,7 @@ bool config_load(const char* path, CncConfig* c) {
     if (c->y_pulloff < 0) c->y_pulloff = 5.0f;
     if (c->z_pulloff < 0) c->z_pulloff = 10.0f;
     if (c->probe_timeout_ms < 0) c->probe_timeout_ms = 5000;
+    if (c->tcp_port < -1 || c->tcp_port > 65535) c->tcp_port = 2323;
     if (c->start_speed <= 0) c->start_speed = 60.0f;
     if (c->x_accel <= 0) c->x_accel = 300.0f;
     if (c->y_accel <= 0) c->y_accel = 300.0f;
@@ -262,6 +265,8 @@ bool config_validate(const CncConfig* c) {
     if (c->spindle_level != 0 && c->spindle_level != 1) warn("spindle_level debe ser 0 o 1");
     if (c->coolant_level != 0 && c->coolant_level != 1) warn("coolant_level debe ser 0 o 1");
     if (c->beep_level != 0 && c->beep_level != 1) warn("beep_level debe ser 0 o 1");
+    if (c->tcp_port != -1 && (c->tcp_port < 1 || c->tcp_port > 65535))
+        warn("tcp_port debe ser -1 o 1..65535");
 
     // Puerto serie: -1 deshabilitado, cualquier otro valor habilita la comunicacion serial
     if (strcmp(c->serial_port, "-1") == 0) {
