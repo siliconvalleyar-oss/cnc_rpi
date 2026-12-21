@@ -18,6 +18,12 @@ CncConfig cnf;
 OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR);
 #endif
 
+// Display OLED con driver PCF8574
+#if DISPLAY_TYPE == 2
+#include "oled_driver.h"
+OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR, PCF8574_ADDR);
+#endif
+
 // Variables para el hilo de refresco display
 // Hilo que refresca el LCD periodicamente para que la posicion se vea
 static pthread_mutex_t g_lcd_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -65,6 +71,19 @@ int main() {
         if (oled.isInitialized()) {
             g_display_available = true;
             printf("OLED display initialized\n");
+            oled.clear();
+            oled.print("CNC Controller", 0, 0);
+            oled.print("Initializing...", 0, 16);
+            oled.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        } else {
+            printf("Warning: OLED display not detected, falling back to LCD or console-only\n");
+        }
+#elif DISPLAY_TYPE == 2
+        oled.init();
+        if (oled.isInitialized()) {
+            g_display_available = true;
+            printf("OLED display initialized (PCF8574)\n");
             oled.clear();
             oled.print("CNC Controller", 0, 0);
             oled.print("Initializing...", 0, 16);
@@ -148,8 +167,15 @@ int main() {
         oled.clear();
     }
 #else
+#if DISPLAY_TYPE == 2
+    if (g_display_available) {
+        oled.displayOff();
+        oled.clear();
+    }
+#else
     lcd.backlightOff();
     lcd.displayOff();
+#endif
 #endif
 
     return 0;
@@ -161,7 +187,7 @@ void app_refresh_display_unlocked(void) {
     if (!g_display_available) return;
 
     // Usar el display segun lo configurado
-    bool use_oled = (DISPLAY_TYPE == 1);
+    bool use_oled = (DISPLAY_TYPE == 1 || DISPLAY_TYPE == 2);
 
     if (use_oled) {
 #if DISPLAY_TYPE == 1

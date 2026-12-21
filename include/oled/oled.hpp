@@ -10,6 +10,11 @@
 // Dispositivo I2C por defecto (Raspberry Pi)
 #define OLED_I2C_DEV "/dev/i2c-1"
 
+// PCF8574 dirección por defecto (jumper A0=A1=A2=GND)
+#define PCF8574_ADDR 0x27
+
+#include "pcf8574.hpp"
+
 // Tamaño del display
 #define OLED_WIDTH 128
 #define OLED_HEIGHT 64
@@ -41,14 +46,17 @@
 #define OLED_CMD_COM_SCAN_DEC 0xC8
 
 /**
- * Clase para manejar display OLED SSD1306 por I2C.
+ * Clase para manejar display OLED SSD1306 por I2C, con control PCF8574.
  * Todas las coordenadas de texto son en píxeles (x, y).
  * Una fila de texto ocupa 8 píxeles de alto y 6 de ancho por carácter
  * (fuente 5x7 + 1 columna de separación): 21 caracteres x 8 filas.
+ * El expansor PCF8574 controla los pines DC (datos/comando) y RES (reset)
+ * del SSD1306, mientras que la comunicación I2C es directa por /dev/i2c-N.
  */
 class OledDriver {
 private:
     int i2c_fd;                               // Descriptor I2C (abierto en init)
+    PCF8574* pcf8574;                         // Expansor I2C PCF8574 para control de pins DC y RES del SSD1306
     uint8_t buffer[OLED_WIDTH * OLED_PAGES];  // Buffer de pantalla (1024 bytes)
 
     // Fuente ASCII imprimible (32..126), 5 columnas x 7 filas por carácter
@@ -59,12 +67,15 @@ private:
     bool write_data(uint8_t data);
     bool write_data_block(const uint8_t* data, size_t len);
     bool write_all(const uint8_t* data, size_t len);
+    void set_dc_command(bool is_command);
+    void reset_display();
 
 public:
     OledDriver();
+    OledDriver(const std::string& i2c_device, uint8_t i2c_address, uint8_t pcf8574_address = PCF8574_ADDR);
     ~OledDriver();
 
-    // Inicializa el display. Devuelve false si falla I2C o el dispositivo no responde.
+    // Inicializa el display. Crea el PCF8574 para control de pins y abre I2C para SSD1306.
     bool init();
 
     // Limpia el buffer de pantalla (no escribe en el hardware hasta update()).

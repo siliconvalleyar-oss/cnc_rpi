@@ -1,4 +1,5 @@
 #include "oled.hpp"
+#include "pcf8574.hpp"
 #include <linux/i2c-dev.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -109,8 +110,18 @@ const uint8_t OledDriver::font5x7[95][5] = {
     {0x10, 0x08, 0x08, 0x10, 0x08}  // 126 ~
 };
 
-OledDriver::OledDriver() : i2c_fd(-1) {
+OledDriver::OledDriver()
+    : i2c_fd(-1), pcf8574(nullptr) {
     memset(buffer, 0, sizeof(buffer));
+}
+
+OledDriver::OledDriver(const std::string& i2c_device, uint8_t i2c_address, uint8_t pcf8574_address)
+    : i2c_fd(-1), pcf8574(nullptr) {
+    memset(buffer, 0, sizeof(buffer));
+    // Store parameters for init use if needed
+    (void)i2c_device;
+    (void)i2c_address;
+    (void)pcf8574_address;
 }
 
 OledDriver::~OledDriver() {
@@ -118,6 +129,8 @@ OledDriver::~OledDriver() {
         close(i2c_fd);
         i2c_fd = -1;
     }
+    delete pcf8574;
+    pcf8574 = nullptr;
 }
 
 // Escribe todos los bytes, reintentando con EINTR y escrituras parciales.
@@ -181,6 +194,17 @@ bool OledDriver::init() {
         i2c_fd = -1;
     }
 
+    // Crear el expansor PCF8574 para control de pins DC y RES del SSD1306.
+    // La direccion por defecto es 0x27 (jumper A0=A1=A2=GND).
+    try {
+        pcf8574 = new PCF8574(OLED_I2C_DEV, PCF8574_ADDR);
+    } catch (const std::exception& e) {
+        std::cerr << "OLED: no se pudo inicializar PCF8574 en " << OLED_I2C_DEV
+                  << " 0x" << std::hex << (int)PCF8574_ADDR << std::dec
+                  << ": " << e.what() << std::endl;
+        pcf8574 = nullptr;
+    }
+
     // Espera de encendido del panel (SSD1306 necesita ~100 ms tras VDD).
     struct timespec ts;
     ts.tv_sec = 0;
@@ -199,7 +223,23 @@ bool OledDriver::init() {
                   << strerror(errno) << std::endl;
         std::cerr << "OLED: habilita I2C (sudo raspi-config > Interface Options > I2C) "
                   << "y agrega tu usuario al grupo i2c (sudo usermod -aG i2c $USER)." << std::endl;
+        delete pcf8574;
+        pcf8574 = nullptr;
         return false;
+    }
+
+    // Configurar el pin DC (Data/Command) del SSD1306 mediante el PCF8574.
+    // El PCF8574 pin 0 se usa para DC: 0 = comando, 1 = datos.
+    // Inicializar con DC = 0 (modo comando) antes de la secuencia de inicializacion.
+    if (pcf8574) {
+        pcf8574->write(0x00);  // Todos los pines inicializados a bajo
+        // Set DC pin to 0 (command mode) - pin 0 of PCF8574
+        // Bit 0 = 0x01 would set pin 0 high; we write 0x00 to keep it low
+        // Actually, we need to set pin 0 specifically. Let me use the write function.
+        // The PCF8574 write sets all 8 pins. To set pin 0 low: write(0x00) keeps all low.
+        // To set pin 0 high: write(0x01)
+        // For the init sequence, we start with DC low (command mode).
+        pcf8574->write(0x00);  // DC = 0 (command mode)
     }
 
     // Secuencia de inicialización SSD1306 (incluye bomba de carga interna).
@@ -254,7 +294,17 @@ bool OledDriver::init() {
                   << "ejecuta: i2cdetect -y 1" << std::endl;
         close(i2c_fd);
         i2c_fd = -1;
+        delete pcf8574;
+        pcf8574 = nullptr;
         return false;
+    }
+
+    // Configurar el pin DC a modo datos despues de la inicializacion.
+    // La secuencia de init ya estableció el modo correcto, pero aseguramos el estado.
+    if (pcf8574) {
+        // After init, set DC = 1 (dato) para operaciones normales
+        // Pin 0 = 0x01 para alto, 0x00 para bajo
+        pcf8574->write(0x01);  // DC = 1 (dato) para escribir en la pantalla
     }
 
     // Espera de estabilización tras encender el panel.
@@ -443,4 +493,25 @@ void OledDriver::set_contrast(uint8_t contrast) {
 
 void OledDriver::set_power(bool on) {
     write_command(on ? OLED_CMD_DISPLAY_ON : OLED_CMD_DISPLAY_OFF);
+}
+
+void OledDriver::set_dc_command(bool is_command) {
+    if (!pcf8574) return;
+    // Pin 0 del PCF8574: 0 = comando, 1 = datos
+    if (is_command) {
+        pcf8574->write(0x00);  // DC = 0 (comando)
+    } else {
+        pcf8574->write(0x01);  // DC = 1 (dato)
+    }
+}
+
+void OledDriver::reset_display() {
+    if (!pcf8574) return;
+    // Pulso de reset: poner pin 1 alto por 10ms, luego bajo
+    pcf8574->write(0x02);  // Pin 1 alto (reset active)
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 10000000L;  // 10 ms
+    nanosleep(&ts, nullptr);
+    pcf8574->write(0x00);  // Pin 1 bajo (reset inactive)
 }
