@@ -1,16 +1,21 @@
 #include "lcd/lcd.hpp"
 #include <iostream>
-#include "config.h"
 #include <chrono>
 #include <thread>
 #include <csignal>
 #include <cmath>
 #include <cstring>
 #include "gpio_hal.h"
+#include "config.h"
 
-// Display LCD global
-LCD lcd("/dev/i2c-1", 0x27);
-CncConfig cnf;
+// Display LCD global (uso compartido)
+LCD lcd("/dev/i2c-1", LCD_I2C_ADDR);
+
+// Display OLED global (alternativa)
+#if DISPLAY_TYPE == OLED
+#include "oled_driver.h"
+OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR);
+#endif
 
 // Variables para el hilo de refresco display
 // Hilo que refresca el LCD periodicamente para que la posicion se vea
@@ -20,8 +25,8 @@ static bool g_display_available = false;
 static bool g_display_thread_created = false;
 static pthread_t g_display_thread;
 
-// Funcion para refrescar LCD sin bloqueo
-static void app_refresh_lcd_unlocked(void);
+// Funcion para refrescar LCD/OLED sin bloqueo
+static void app_refresh_display_unlocked(void);
 
 void signalHandler(int) {
     g_display_running = false;
@@ -37,34 +42,66 @@ int main() {
     std::signal(SIGINT, signalHandler);
     std::signal(SIGTERM, signalHandler);
 
-    // Inicializar GPIO HAL
+    // Determinar tipo de display basado en configuracion
+    bool use_oled = (std::string(DISPLAY_TYPE) == "OLED");
+    printf("Display type config: %s\n", DISPLAY_TYPE);
     printf("Initializing GPIO HAL...\n");
+
+    // Inicializar GPIO HAL
     if (!gpio_hal_init()) {
         printf("Error: GPIO HAL initialization failed\n");
         return 1;
     }
     printf("GPIO HAL initialized\n");
 
-    // Inicializar LCD display (I2C via /dev/i2c-1)
-    printf("Initializing LCD display...\n");
-    lcd.init();
-    lcd.backlightOn();
-    lcd.clear();
-    lcd.home();
-    lcd.displayOn();
-    lcd.cursorOff();
-    lcd.blinkOff();
+    // Inicializar display segun tipo de configuracion
+    g_display_available = false;
 
-    lcd.writeString("CNC Controller");
-    lcd.setCursor(0, 1);
-    lcd.writeString("Initializing...");
+    if (use_oled) {
+        printf("Initializing OLED display (SSD1306)...\n");
+#if DISPLAY_TYPE == OLED
+        oled.init();
+        if (oled.isInitialized()) {
+            g_display_available = true;
+            printf("OLED display initialized\n");
+            oled.clear();
+            oled.print("CNC Controller", 0, 0);
+            oled.print("Initializing...", 0, 16);
+            oled.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+        } else {
+            printf("Warning: OLED display not detected, falling back to LCD or console-only\n");
+        }
+#else
+        printf("Warning: OLED requested but LCD module compiled, using LCD instead\n");
+        use_oled = false;
+#endif
+    }
+
+    if (!use_oled) {
+        printf("Initializing LCD display (PCF8574 at 0x%02X)...\n", LCD_I2C_ADDR);
+        lcd.init();
+        lcd.backlightOn();
+        lcd.clear();
+        lcd.home();
+        lcd.displayOn();
+        lcd.cursorOff();
+        lcd.blinkOff();
+
+        lcd.writeString("CNC Controller");
+        lcd.setCursor(0, 1);
+        lcd.writeString("Initializing...");
+
+        g_display_available = true;
+        printf("LCD display initialized\n");
+    }
 
     // Hilo de refresco display
     g_display_running = true;
     pthread_create(&g_display_thread, NULL, [](void* arg) -> void* {
         while (g_display_running) {
             pthread_mutex_lock(&g_lcd_mutex);
-            app_refresh_lcd_unlocked();
+            app_refresh_display_unlocked();
             pthread_mutex_unlock(&g_lcd_mutex);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -102,38 +139,72 @@ int main() {
         void* thread_result;
         pthread_join(g_display_thread, &thread_result);
     }
-    lcd.clear();
-    lcd.home();
-    lcd.writeString("Goodbye!");
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    lcd.backlightOff();
-    lcd.displayOff();
+
+    // Apagar display al salir
+    // Usar el tipo de display que este activo
+    bool final_use_oled = (std::string(DISPLAY_TYPE) == "OLED") && g_display_available;
+    if (final_use_oled) {
+        oled.displayOff();
+        oled.clear();
+    } else {
+        lcd.backlightOff();
+        lcd.displayOff();
+    }
 
     return 0;
 }
 
-// Refresca el LCD con la posicion actual de los 3 ejes.
-static void app_refresh_lcd_unlocked(void) {
+// Refresca el display con la posicion actual de los 3 ejes.
+// Alterna entre LCD (PCF8574) y OLED (SSD1306) segun la configuracion activa.
+static void app_refresh_display_unlocked(void) {
     if (!g_display_available) return;
-    lcd.clear();
 
-    // Línea 0: Nombre
-    lcd.setCursor(0, 0);
-    lcd.writeString("CNC Controller");
+    // Usar el display segun lo configurado
+    bool use_oled = (std::string(DISPLAY_TYPE) == "OLED");
 
-    // Línea 1: Posicion X
-    lcd.setCursor(0, 1);
-    char pos_buf[17];
-    snprintf(pos_buf, sizeof(pos_buf), "X:%.1f   ", 0.0);  // Valor ejemplo
-    lcd.writeString(pos_buf);
+    if (use_oled) {
+#if DISPLAY_TYPE == OLED
+        // OLED: mostrar posiciones en linea simple
+        float px = 0.0, py = 0.0, pz = 0.0; // Valores ejemplo - obtener de stepper
+        char line[17];
 
-    // Línea 2: Posicion Y
-    lcd.setCursor(0, 2);
-    snprintf(pos_buf, sizeof(pos_buf), "Y:%.1f   ", 0.0);
-    lcd.writeString(pos_buf);
+        oled.clear();
 
-    // Línea 3: Posicion Z
-    lcd.setCursor(0, 3);
-    snprintf(pos_buf, sizeof(pos_buf), "Z:%.1f   ", 0.0);
-    lcd.writeString(pos_buf);
+        oled.print("CNC Controller", 0, 0);
+
+        snprintf(line, sizeof(line), "X:%.1f   ", px);
+        oled.print(line, 1);
+
+        snprintf(line, sizeof(line), "Y:%.1f   ", py);
+        oled.print(line, 2);
+
+        snprintf(line, sizeof(line), "Z:%.1f   ", pz);
+        oled.print(line, 3);
+
+        oled.update();
+#endif
+    } else {
+        // LCD: mostrar posiciones en display 20x4
+        lcd.clear();
+
+        // Linea 0: Nombre
+        lcd.setCursor(0, 0);
+        lcd.writeString("CNC Controller");
+
+        // Linea 1: Posicion X
+        lcd.setCursor(0, 1);
+        char pos_buf[17];
+        snprintf(pos_buf, sizeof(pos_buf), "X:%.1f   ", 0.0);
+        lcd.writeString(pos_buf);
+
+        // Linea 2: Posicion Y
+        lcd.setCursor(0, 2);
+        snprintf(pos_buf, sizeof(pos_buf), "Y:%.1f   ", 0.0);
+        lcd.writeString(pos_buf);
+
+        // Linea 3: Posicion Z
+        lcd.setCursor(0, 3);
+        snprintf(pos_buf, sizeof(pos_buf), "Z:%.1f   ", 0.0);
+        lcd.writeString(pos_buf);
+    }
 }
