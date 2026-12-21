@@ -27,6 +27,9 @@ public:
     void init();
 
 private:
+    // Método interno de escritura I2C (usado por write() y setBacklight())
+    void i2cWriteByte(uint8_t data);
+
     int fd_;
     std::string i2c_device_;
     uint8_t address_;

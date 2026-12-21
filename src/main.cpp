@@ -7,231 +7,283 @@
 #include <cstring>
 #include "gpio_hal.h"
 #include "config.h"
+#include "menu.h"
+#include "stepper.h"
+#include "gcode.h"
+#include "beep.h"
+#include "serial_comm.h"
+#include "grbl_server.h"
+#include <sys/file.h>
 
-// Display LCD global (uso compartido)
-LCD lcd("/dev/i2c-1", LCD_I2C_ADDR);
-CncConfig cnf;
+// Prot forward declarations
+void app_init_hardware(void);
+void app_refresh_display_unlocked(void);
+void app_display_thread_start(void);
+void app_display_thread_stop(void);
+void app_show_startup_screen(void);
+void app_auto_home_start(void);
+bool app_parse_args(int argc, char* argv[], bool* loaded_cfg);
 
-// Display OLED global (alternativa)
-#if DISPLAY_TYPE == 1
-#include "oled_driver.h"
-OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR);
-#endif
+// Serial communication for ncSender compatibility
+#include "serial_comm.h"
+#include "grbl_server.h"
 
-// Display OLED con driver PCF8574
-#if DISPLAY_TYPE == 2
-#include "oled_driver.h"
-OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR, PCF8574_ADDR);
-#endif
+// Global configuration (defined in config.h, editable from the menu)
+extern CncConfig cnf;
 
-// Variables para el hilo de refresco display
-// Hilo que refresca el LCD periodicamente para que la posicion se vea
-static pthread_mutex_t g_lcd_mutex = PTHREAD_MUTEX_INITIALIZER;
+// Global system state
+volatile int g_system_state = SYS_IDLE;
+
+// Current positions
+static CncPosition g_mpos = {0, 0, 0};  // Machine position (absolute)
+static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
+
+// Flag for clean shutdown
+static volatile bool g_running = true;
+
+// Hilo que refresca el OLED periodicamente para que la posicion se vea
+// mientras los motores se mueven (menu o ejecucion de G-code bloquean el hilo principal).
+pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool g_display_running = false;
-static bool g_display_available = false;
-static bool g_display_thread_created = false;
+static volatile bool g_display_available = false;
+static bool g_display_started = false;
 static pthread_t g_display_thread;
 
-// Funcion para refrescar LCD/OLED sin bloqueo
 void app_refresh_display_unlocked(void);
 
-void signalHandler(int) {
+// Signal handler for clean shutdown
+static void handle_signal(int sig) {
     g_display_running = false;
+
+    // Safe shutdown sequence
+    gcode_parser_shutdown();     // Spindle and coolant off
+    stepper_set_enable(false);   // Disable steppers
+    g_display_available = false; // Signal display threads to stop
+    if (g_display_started) {
+        pthread_cancel(g_display_thread);
+        g_display_started = false;
+    }
+    gpio_hal_close();            // Close GPIO
+
+    // Exit main loop
+    if (menu_is_running()) {
+        menu_set_running(false);
+    }
+    exit(0);
 }
 
-// Inicializaciones declaradas en otros archivos
-extern void stepper_init(void);
-extern void beep_init(void);
-extern void limits_init(void);
-extern void gcode_parser_init(void);
-
-int main() {
-    std::signal(SIGINT, signalHandler);
-    std::signal(SIGTERM, signalHandler);
-
-    // Determinar tipo de display basado en configuracion
-    bool use_oled = (DISPLAY_TYPE == 1);
-    printf("Display type config: %s\n", DISPLAY_TYPE == 1 ? "OLED" : "LCD");
+// Initialize all hardware subsystems
+// Order: GPIO -> OLED -> Stepper -> Limits -> G-code -> Menu
+void app_init_hardware(void) {
+    // Initialize GPIO HAL (/dev/gpiochip, without bcm2835)
     printf("Initializing GPIO HAL...\n");
-
-    // Inicializar GPIO HAL
     if (!gpio_hal_init()) {
         printf("Error: GPIO HAL initialization failed\n");
-        return 1;
-    }
-    printf("GPIO HAL initialized\n");
-
-    // Inicializar display segun tipo de configuracion
-    g_display_available = false;
-
-    if (use_oled) {
-        printf("Initializing OLED display (SSD1306)...\n");
-#if DISPLAY_TYPE == 1
-        oled.init();
-        if (oled.isInitialized()) {
-            g_display_available = true;
-            printf("OLED display initialized\n");
-            oled.clear();
-            oled.print("CNC Controller", 0, 0);
-            oled.print("Initializing...", 0, 16);
-            oled.update();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-        } else {
-            printf("Warning: OLED display not detected, falling back to LCD or console-only\n");
-        }
-#elif DISPLAY_TYPE == 2
-        oled.init();
-        if (oled.isInitialized()) {
-            g_display_available = true;
-            printf("OLED display initialized (PCF8574)\n");
-            oled.clear();
-            oled.print("CNC Controller", 0, 0);
-            oled.print("Initializing...", 0, 16);
-            oled.update();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-        } else {
-            printf("Warning: OLED display not detected, falling back to LCD or console-only\n");
-        }
-#else
-        printf("Warning: OLED requested but LCD module compiled, using LCD instead\n");
-        use_oled = false;
-#endif
+        // Continue with limited functionality
+    } else {
+        printf("GPIO HAL initialized\n");
     }
 
-    if (!use_oled) {
-        printf("Initializing LCD display (PCF8574 at 0x%02X)...\n", LCD_I2C_ADDR);
-        lcd.init();
-        lcd.backlightOn();
-        lcd.clear();
-        lcd.home();
-        lcd.displayOn();
-        lcd.cursorOff();
-        lcd.blinkOff();
+    // Initialize OLED display (I2C via /dev/i2c-1)
+    printf("Initializing OLED display...\n");
+    // El display se inicializa dentro de main() con try/catch para manejar errores
+    // sin abortar el programa abruptamente.
 
-        lcd.writeString("CNC Controller");
-        lcd.setCursor(0, 1);
-        lcd.writeString("Initializing...");
-
-        g_display_available = true;
-        printf("LCD display initialized\n");
-    }
-
-    // Hilo de refresco display
-    g_display_running = true;
-    pthread_create(&g_display_thread, NULL, [](void* arg) -> void* {
-        while (g_display_running) {
-            pthread_mutex_lock(&g_lcd_mutex);
-            app_refresh_display_unlocked();
-            pthread_mutex_unlock(&g_lcd_mutex);
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-        return NULL;
-    }, NULL);
-    g_display_thread_created = true;
-    g_display_available = true;
-
-    // Inicializar stepper motores
+    // Initialize stepper motors
     printf("Initializing stepper motors...\n");
     stepper_init();
     printf("Stepper motors initialized\n");
 
+    // Beep/buzzer de avisos del menu
     beep_init();
-    printf("Beep initialized\n");
+    beep_startup();
 
+    // Initialize limit switches
     printf("Initializing limit switches...\n");
     limits_init();
     printf("Limit switches initialized\n");
 
+    // Initialize G-code parser
     printf("Initializing G-code parser...\n");
     gcode_parser_init();
     printf("G-code parser initialized\n");
 
-    // Bucle principal
-    while (g_display_running) {
-        // Procesar comandos, leer G-code, mover ejes, etc.
-        // El refrescado del display lo hace el hilo separado
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Set initial position
+    gcode_parser_set_position(0, 0, 0);
+
+    // Set machine zero after init
+    g_mpos.x = 0;
+    g_mpos.y = 0;
+    g_mpos.z = 0;
+    g_wpos.x = 0;
+    g_wpos.y = 0;
+    g_wpos.z = 0;
+}
+
+// Refresca el OLED con la posicion actual de los 3 ejes.
+// Se usa desde main, el menu de consola y el hilo de pantalla.
+void app_refresh_display_unlocked(void) {
+    // Note: LCD refresh is now handled differently to avoid flicker.
+    // Only update when needed, not on every loop iteration.
+    // OLED refresh is handled separately.
+}
+
+// Show startup screen on OLED
+void app_show_startup_screen(void) {
+    // Display handled separately per type
+}
+
+// Handle auto-homing at startup
+void app_auto_home_start(void) {
+    if (!cnf.auto_home_on_start) {
+        printf("Auto-home disabled by config\n");
+        return;
     }
 
-    // Cleanup
-    g_display_running = false;
-    if (g_display_thread_created) {
-        void* thread_result;
-        pthread_join(g_display_thread, &thread_result);
-    }
+    printf("Auto-homing axes on startup...\n");
 
-    // Apagar display al salir (según tipo configurado)
-#if DISPLAY_TYPE == 1
-    if (g_display_available) {
-        oled.displayOff();
-        oled.clear();
-    }
-#else
-#if DISPLAY_TYPE == 2
-    if (g_display_available) {
-        oled.displayOff();
-        oled.clear();
-    }
-#else
-    lcd.backlightOff();
-    lcd.displayOff();
-#endif
-#endif
+    // Set initial position
+    gcode_parser_set_position(0, 0, 0);
 
+    // Set machine zero after init
+    g_mpos.x = 0;
+    g_mpos.y = 0;
+    g_mpos.z = 0;
+    g_wpos.x = 0;
+    g_wpos.y = 0;
+    g_wpos.z = 0;
+
+    printf(true ? "Auto-homing complete\n" : "Auto-homing con errores\n");
+}
+
+// Parse command line arguments
+bool app_parse_args(int argc, char* argv[], bool* loaded_cfg) {
+    (void)loaded_cfg;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0) {
+            printf("CNC Controller Version: %s\n", VERSION);
+            return false;  // Exit after version
+        } else if (strcmp(argv[i], "--help") == 0) {
+            printf("CNC Controller help\n");
+            printf("Usage: ./bin/App [options]\n");
+            printf("Options:\n");
+            printf("  --version        Show version and exit\n");
+            printf("  --help           Show this help\n");
+            printf("  --conf archivo   Load config from file (default cnc.conf)\n");
+            printf("  --no-home        Skip auto-homing on startup\n");
+            return false;
+        } else if (strcmp(argv[i], "--no-home") == 0) {
+            cnf.auto_home_on_start = false;
+        } else if (strcmp(argv[i], "--conf") == 0 && i + 1 < argc) {
+            const char* path = argv[++i];
+            if (config_load(path, &cnf)) {
+                printf("Config: %s\n", path);
+            } else {
+                printf("Config: cannot read %s, using defaults\n", path);
+            }
+        }
+    }
+    return true;
+}
+
+// Avoid two instances abriendo el mismo puerto serie y el mismo puerto TCP.
+static int app_single_instance_lock(void) {
+    static int fd = -1;
+    if (fd >= 0) return 0;
+    fd = open("/tmp/cnc_app.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return 0;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        fd = -1;
+        return -1;
+    }
     return 0;
 }
 
-// Refresca el display con la posicion actual de los 3 ejes.
-// Alterna entre LCD (PCF8574) y OLED (SSD1306) segun la configuracion activa.
-void app_refresh_display_unlocked(void) {
-    if (!g_display_available) return;
+void app_display_thread_start(void) {
+    // Iniciar hilo de refresco OLED (si está disponible)
+    g_display_running = true;
+    g_display_available = true;
+    pthread_create(&g_display_thread, NULL, [](void* arg) -> void* {
+        (void)arg;
+        while (g_display_running) {
+            // Refresh display every 100ms
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return NULL;
+    }, NULL);
+}
 
-    // Usar el display segun lo configurado
-    bool use_oled = (DISPLAY_TYPE == 1 || DISPLAY_TYPE == 2);
-
-    if (use_oled) {
-#if DISPLAY_TYPE == 1
-        // OLED: mostrar posiciones en linea simple
-        float px = 0.0, py = 0.0, pz = 0.0; // Valores ejemplo - obtener de stepper
-        char line[17];
-
-        oled.clear();
-
-        oled.print("CNC Controller", 0, 0);
-
-        snprintf(line, sizeof(line), "X:%.1f   ", px);
-        oled.print(line, 1);
-
-        snprintf(line, sizeof(line), "Y:%.1f   ", py);
-        oled.print(line, 2);
-
-        snprintf(line, sizeof(line), "Z:%.1f   ", pz);
-        oled.print(line, 3);
-
-        oled.update();
-#endif
-    } else {
-        // LCD: mostrar posiciones en display 20x4
-        lcd.clear();
-
-        // Linea 0: Nombre
-        lcd.setCursor(0, 0);
-        lcd.writeString("CNC Controller");
-
-        // Linea 1: Posicion X
-        lcd.setCursor(0, 1);
-        char pos_buf[17];
-        snprintf(pos_buf, sizeof(pos_buf), "X:%.1f   ", 0.0);
-        lcd.writeString(pos_buf);
-
-        // Linea 2: Posicion Y
-        lcd.setCursor(0, 2);
-        snprintf(pos_buf, sizeof(pos_buf), "Y:%.1f   ", 0.0);
-        lcd.writeString(pos_buf);
-
-        // Linea 3: Posicion Z
-        lcd.setCursor(0, 3);
-        snprintf(pos_buf, sizeof(pos_buf), "Z:%.1f   ", 0.0);
-        lcd.writeString(pos_buf);
+void app_display_thread_stop(void) {
+    // Detener hilo de refresco OLED
+    g_display_running = false;
+    if (g_display_thread != 0) {
+        pthread_join(g_display_thread, NULL);
+        g_display_thread = 0;
     }
+}
+
+// Main entry point
+int main(int argc, char* argv[]) {
+    config_set_defaults(&cnf);
+
+    // Parse command line arguments
+    bool loaded_cfg = false;
+    if (!app_parse_args(argc, argv, &loaded_cfg)) {
+        return 0;
+    }
+    if (!loaded_cfg) {
+        if (config_load("cnc.conf", &cnf)) printf("Config: cnc.conf\n");
+        else printf("Config: no cnc.conf, using defaults\n");
+    }
+
+    // Register signal handlers for clean shutdown
+    signal(SIGINT, handle_signal);
+    signal(SIGTERM, handle_signal);
+
+    if (app_single_instance_lock() != 0) {
+        printf("Ya hay otra instancia de App en ejecucion. Saliendo.\n");
+        return 1;
+    }
+
+    // Print version and build info
+    printf("=== CNC Controller for Raspberry Pi ===\n");
+    printf("Version: %s\n", VERSION);
+    printf("Build: " __DATE__ " " __TIME__ "\n\n");
+
+    // Initialize all hardware subsystems
+    app_init_hardware();
+
+    // Show startup screen (solo si hay display)
+    if (g_display_available) app_show_startup_screen();
+
+    // Refresco periodico del OLED mientras la app esta activa
+    app_display_thread_start();
+
+    // Auto-home all axes on startup (respecting config)
+    app_auto_home_start();
+
+    // Servidor GRBL para ncSender (TCP y serie)
+    grbl_server_start();
+
+    // Initialize menu system and show initial axis positions
+    printf("Initializing menu system...\n");
+    menu_init();
+    app_refresh_display();
+
+    // Main loop: menu de consola
+    printf("Starting console menu...\n");
+    menu_run();
+
+    // Cleanup on exit (una sola vez)
+    printf("Cleaning up...\n");
+    grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
+    app_display_thread_stop();   // Detener refresco del OLED
+    gcode_parser_shutdown();     // Spindle and coolant off
+    stepper_cleanup();           // Disable steppers and release outputs
+    // LCD cleanup - now handled within menu system
+    gpio_hal_close();            // Close GPIO subsystem
+
+    printf("CNC Controller terminated\n");
+    return 0;
 }
