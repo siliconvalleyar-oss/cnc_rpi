@@ -12,7 +12,7 @@
 LCD lcd("/dev/i2c-1", LCD_I2C_ADDR);
 
 // Display OLED global (alternativa)
-#if DISPLAY_TYPE == OLED
+#if DISPLAY_TYPE == 1
 #include "oled_driver.h"
 OledDriver oled("/dev/i2c-1", OLED_I2C_ADDR);
 #endif
@@ -43,8 +43,8 @@ int main() {
     std::signal(SIGTERM, signalHandler);
 
     // Determinar tipo de display basado en configuracion
-    bool use_oled = (std::string(DISPLAY_TYPE) == "OLED");
-    printf("Display type config: %s\n", DISPLAY_TYPE);
+    bool use_oled = (DISPLAY_TYPE == 1);
+    printf("Display type config: %s\n", DISPLAY_TYPE == 1 ? "OLED" : "LCD");
     printf("Initializing GPIO HAL...\n");
 
     // Inicializar GPIO HAL
@@ -59,7 +59,7 @@ int main() {
 
     if (use_oled) {
         printf("Initializing OLED display (SSD1306)...\n");
-#if DISPLAY_TYPE == OLED
+#if DISPLAY_TYPE == 1
         oled.init();
         if (oled.isInitialized()) {
             g_display_available = true;
@@ -142,7 +142,7 @@ int main() {
 
     // Apagar display al salir
     // Usar el tipo de display que este activo
-    bool final_use_oled = (std::string(DISPLAY_TYPE) == "OLED") && g_display_available;
+    bool final_use_oled = (DISPLAY_TYPE == 1) && g_display_available;
     if (final_use_oled) {
         oled.displayOff();
         oled.clear();
@@ -160,10 +160,10 @@ static void app_refresh_display_unlocked(void) {
     if (!g_display_available) return;
 
     // Usar el display segun lo configurado
-    bool use_oled = (std::string(DISPLAY_TYPE) == "OLED");
+    bool use_oled = (DISPLAY_TYPE == 1);
 
     if (use_oled) {
-#if DISPLAY_TYPE == OLED
+#if DISPLAY_TYPE == 1
         // OLED: mostrar posiciones en linea simple
         float px = 0.0, py = 0.0, pz = 0.0; // Valores ejemplo - obtener de stepper
         char line[17];
