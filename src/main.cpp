@@ -10,6 +10,7 @@
 
 // Display LCD global (uso compartido)
 LCD lcd("/dev/i2c-1", LCD_I2C_ADDR);
+CncConfig cnf;
 
 // Display OLED global (alternativa)
 #if DISPLAY_TYPE == 1
@@ -26,7 +27,7 @@ static bool g_display_thread_created = false;
 static pthread_t g_display_thread;
 
 // Funcion para refrescar LCD/OLED sin bloqueo
-static void app_refresh_display_unlocked(void);
+void app_refresh_display_unlocked(void);
 
 void signalHandler(int) {
     g_display_running = false;
@@ -140,23 +141,23 @@ int main() {
         pthread_join(g_display_thread, &thread_result);
     }
 
-    // Apagar display al salir
-    // Usar el tipo de display que este activo
-    bool final_use_oled = (DISPLAY_TYPE == 1) && g_display_available;
-    if (final_use_oled) {
+    // Apagar display al salir (según tipo configurado)
+#if DISPLAY_TYPE == 1
+    if (g_display_available) {
         oled.displayOff();
         oled.clear();
-    } else {
-        lcd.backlightOff();
-        lcd.displayOff();
     }
+#else
+    lcd.backlightOff();
+    lcd.displayOff();
+#endif
 
     return 0;
 }
 
 // Refresca el display con la posicion actual de los 3 ejes.
 // Alterna entre LCD (PCF8574) y OLED (SSD1306) segun la configuracion activa.
-static void app_refresh_display_unlocked(void) {
+void app_refresh_display_unlocked(void) {
     if (!g_display_available) return;
 
     // Usar el display segun lo configurado
