@@ -572,6 +572,14 @@ static void test_origin_after_home(void) {
     CHECK(gcode_exec_line("G0 Z0"));
     gcode_parser_get_position(&x, &y, &z);
     CHECK_NEAR(z, cnf.z_max_travel, 0.05);
+
+    // G0 Z5 (retraccion positiva) con Z=0 arriba se limita al tope, sin error.
+    CHECK(gcode_exec_line("G0 Z5"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(z, cnf.z_max_travel, 0.05);
+    CHECK(gcode_exec_line("G1 Z-2.0 F600"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(z, cnf.z_max_travel - 2.0, 0.05);
     reset_all();
 }
 
