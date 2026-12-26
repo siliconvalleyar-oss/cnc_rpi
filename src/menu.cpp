@@ -10,9 +10,10 @@
 #include <sys/select.h>
 #include <sys/types.h>
 #include <dirent.h>
+#include <signal.h>
 
-// Estado del menu
-static bool g_menu_running = false;
+// Estado del menu (se modifica tambien desde el handler de senal)
+static volatile sig_atomic_t g_menu_running = 0;
 
 // Declaración externa del objeto serial (definido en main.cpp)
 extern SerialComm serial;
@@ -500,10 +501,11 @@ void menu_init(void) {
 }
 
 void menu_run(void) {
-    g_menu_running = true;
+    g_menu_running = 1;
     char buf[32];
 
     // El protocolo ncSender/GRBL lo atiende grbl_server (TCP y serie).
+    print_main_menu();
 
     while (g_menu_running) {
         // Check stdin (original menu handling) using select
@@ -518,7 +520,7 @@ void menu_run(void) {
         if (activity > 0) {
             if (!read_line("CNC> ", buf, sizeof(buf))) {
                 printf("\nFin de entrada (EOF). Saliendo del menu.\n");
-                g_menu_running = false;
+                g_menu_running = 0;
                 break;
             }
             if (buf[0] == '\0') continue;
@@ -542,7 +544,7 @@ void menu_run(void) {
                     stepper_set_enable(false);
                     oled.clear();
                     oled.update();
-                    g_menu_running = false;
+                    g_menu_running = 0;
                     break;
                 }
                 default:
@@ -550,20 +552,21 @@ void menu_run(void) {
                     printf("Opcion invalida. Elija 0-10.\n");
                     break;
             }
+            if (g_menu_running) print_main_menu();
         }
     }
 }
 
 bool menu_is_running(void) {
-    return g_menu_running;
+    return g_menu_running != 0;
 }
 
 void menu_set_running(bool running) {
-    g_menu_running = running;
+    g_menu_running = running ? 1 : 0;
 }
 
 void menu_cleanup(void) {
-    g_menu_running = false;
+    g_menu_running = 0;
     free_file_list();
     printf("Menu cleanup\n");
 }

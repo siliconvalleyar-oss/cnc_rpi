@@ -33,11 +33,12 @@ lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code
 
 | Función | GPIO | Función | GPIO |
 |---|---|---|---|
-| X STEP/DIR/EN | 20/21/26 | Z STEP/DIR/EN | 5/6/12 |
-| X MIN/MAX | 4/18 | Z MIN/MAX | 13/16 |
-| Y STEP/DIR/EN | 22/23/24 | Husillo (relé) | 19 |
-| Y MIN/MAX | 25/27 | Refrigerante (relé) | 17 |
+| X STEP/DIR/EN | 8/25/22 | Z STEP/DIR/EN | 21/26/19 |
+| X MIN/MAX | 4/27 | Z MIN/MAX | 16/20 |
+| Y STEP/DIR/EN | 13/6/5 | Husillo (relé) | 17 (`spindle_pin`) |
+| Y MIN/MAX | 23/24 | Refrigerante (relé) | 12 (`coolant_pin`) |
 | OLED SDA/SCL | 2/3 | Sonda (touch) | 18 (`probe_pin`, activo bajo) |
+| Buzzer (`beep_pin`) | 0 | UART ncSender TX/RX | 14/15 (no usar como GPIO) |
 
 TB6600: `PUL+/DIR+/ENA+` a 5 V (o 3.3 V), `PUL-/DIR-/ENA-` a cada GPIO.
 Finales de carrera y sonda: contacto a GND con pull-up interno (activo en bajo).

@@ -61,23 +61,14 @@ static bool g_display_started = false;
 static pthread_t g_display_thread;
 static void app_refresh_display_unlocked(void);
 
-// Signal handler for clean shutdown
+// Signal handler: solo marca banderas seguras en senal (sin I/O ni exit).
+// La limpieza real se hace en main() al salir del menu.
 static void handle_signal(int sig) {
-    printf("Signal %d received, shutting down...\n", sig);
+    (void)sig;
     g_running = false;
-
-    // Safe shutdown sequence
-    gcode_parser_shutdown();     // Spindle and coolant off
-    stepper_set_enable(false);   // Disable steppers
-    oled.clear();                // Clear OLED
-    oled.update();               // Update display
-    gpio_hal_close();            // Close GPIO
-
-    // Exit main loop
-    if (menu_is_running()) {
-        menu_set_running(false);
-    }
-    exit(0);
+    gcode_request_stop();        // Detiene movimiento y archivo en curso
+    stepper_request_stop();
+    menu_set_running(false);     // Sale del bucle del menu
 }
 
 // Initialize all hardware subsystems
@@ -362,6 +353,7 @@ int main(int argc, char* argv[]) {
     // Main loop: menu de consola
     printf("Starting console menu...\n");
     menu_run();
+    if (!g_running) printf("Signal received, shutting down...\n");
 
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
