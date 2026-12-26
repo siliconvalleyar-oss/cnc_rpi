@@ -43,8 +43,8 @@ numero es el GPIO BCM (no el numero de pin fisico).
 | Encoder boton | 3 | 5 |
 | LCD 5V / GND | - | 5V (pin 2/4) / GND (pin 6) |
 
-El ST7920 se maneja en modo texto 16x4 con SPI por software. El encoder gira
-la seleccion del menu en la pantalla y el pulsador ejecuta el item. Los pines
+El ST7920 se maneja en modo texto 16x4 con SPI por software. El pulsador
+recorre los items del menu y el giro del encoder ejecuta el item seleccionado. Los pines
 GPIO2/3 son I2C1: desactivar I2C (`sudo raspi-config`, Interface Options > I2C >
 Disable) porque en esta rama la OLED no se usa. No activar el SPI de hardware
 (`dtparam=spi=on`): su CE0 es GPIO8, que aqui es STEP X. Si el encoder gira al

@@ -239,11 +239,10 @@ void lcd_ui_input(int delta, bool click) {
                 g_cursor = 0;
             }
         } else if (g_screen == SC_MENU) {
-            if (delta != 0) {
-                g_cursor = (g_cursor + delta) % kItemCount;
-                if (g_cursor < 0) g_cursor += kItemCount;
-            }
             if (click) {
+                g_cursor = (g_cursor + 1) % kItemCount;
+            }
+            if (delta != 0) {
                 Action act = kItems[g_cursor].action;
                 if (act == ACT_STATUS) {
                     g_screen = SC_STATUS;
@@ -259,11 +258,10 @@ void lcd_ui_input(int delta, bool click) {
             }
         } else { // SC_FILES
             int total = 1 + (int)g_files.size();
-            if (delta != 0) {
-                g_file_cursor = (g_file_cursor + delta) % total;
-                if (g_file_cursor < 0) g_file_cursor += total;
-            }
             if (click) {
+                g_file_cursor = (g_file_cursor + 1) % total;
+            }
+            if (delta != 0) {
                 if (g_file_cursor == 0 || g_files.empty()) {
                     g_screen = SC_MENU;
                     g_cursor = 0;
