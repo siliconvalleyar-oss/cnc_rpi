@@ -325,6 +325,9 @@ bool config_validate(const CncConfig* c) {
     add("LIMIT_X_MIN", LIMIT_X_MIN); add("LIMIT_X_MAX", LIMIT_X_MAX);
     add("LIMIT_Y_MIN", LIMIT_Y_MIN); add("LIMIT_Y_MAX", LIMIT_Y_MAX);
     add("LIMIT_Z_MIN", LIMIT_Z_MIN); add("LIMIT_Z_MAX", LIMIT_Z_MAX);
+    add("LCD_SCK", LCD_SCK_PIN); add("LCD_MOSI", LCD_MOSI_PIN); add("LCD_CS", LCD_CS_PIN);
+    add("ENCODER_A", ENCODER_A_PIN); add("ENCODER_B", ENCODER_B_PIN);
+    add("ENCODER_BTN", ENCODER_BTN_PIN);
     for (const Pin& p : cfg_pins) add(p.name, p.pin);
     return warns == 0;
 }

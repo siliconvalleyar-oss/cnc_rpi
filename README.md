@@ -37,8 +37,13 @@ lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code
 | X MIN/MAX | 4/27 | Z MIN/MAX | 16/20 |
 | Y STEP/DIR/EN | 13/6/5 | Husillo (relé) | 17 (`spindle_pin`) |
 | Y MIN/MAX | 23/24 | Refrigerante (relé) | 12 (`coolant_pin`) |
-| OLED SDA/SCL | 2/3 | Sonda (touch) | 18 (`probe_pin`, activo bajo) |
-| Buzzer (`beep_pin`) | 0 | UART ncSender TX/RX | 14/15 (no usar como GPIO) |
+| LCD ST7920 CS/MOSI/SCK | 7 (`LCD_CS_PIN`) /10 (`LCD_MOSI_PIN`) /11 (`LCD_SCK_PIN`) | Sonda (touch) | 18 (`probe_pin`, activo bajo) |
+| Encoder A/B/Boton | 9 (`ENCODER_A_PIN`) /2 (`ENCODER_B_PIN`) /3 (`ENCODER_BTN_PIN`) | Buzzer (`beep_pin`) | 0 |
+| UART ncSender TX/RX | 14/15 (no usar como GPIO) | | |
+
+Panel RepRapDiscount Full Graphic Smart Controller: el ST7920 va por SPI por
+software (GPIO10/11/7) y el encoder por GPIO9/2/3. Desactivar I2C (GPIO2/3) y
+dejar `dtparam=spi` desactivado (el CE0 de hardware es GPIO8 = STEP X).
 
 TB6600: `PUL+/DIR+/ENA+` a 5 V (o 3.3 V), `PUL-/DIR-/ENA-` a cada GPIO.
 Finales de carrera y sonda: contacto a GND con pull-up interno (activo en bajo).

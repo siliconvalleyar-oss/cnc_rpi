@@ -18,6 +18,9 @@
 #include "stepper.h"
 #include "cnc_limits.h"
 #include "oled_driver.h"
+#include "st7920_lcd.hpp"
+#include "encoder.hpp"
+#include "lcd_ui.hpp"
 #include "beep.h"
 #include "gcode.h"
 #include "menu.h"
@@ -28,6 +31,8 @@
 
 // Global instances
 OledDriver oled;
+St7920Lcd g_lcd;
+RotaryEncoder g_encoder;
 SerialComm serial;
 
 // System state enumeration
@@ -56,9 +61,15 @@ static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
 // mientras los motores se mueven (menu o ejecucion de G-code bloquean el hilo principal).
 static pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool g_display_running = false;
+static volatile bool g_lcd_available = false;
+static volatile bool g_oled_available = false;
+static volatile bool g_encoder_ready = false;
 static volatile bool g_display_available = false;
 static bool g_display_started = false;
 static pthread_t g_display_thread;
+static volatile bool g_encoder_running = false;
+static bool g_encoder_started = false;
+static pthread_t g_encoder_thread;
 static void app_refresh_display_unlocked(void);
 
 // Signal handler: solo marca banderas seguras en senal (sin I/O ni exit).
@@ -86,20 +97,49 @@ static void app_init_hardware(void) {
     // El servidor GRBL (TCP 2323 y serie) se inicia en main() cuando el
     // resto de subsistemas ya estan listos.
 
-    // Initialize OLED display (I2C via /dev/i2c-1)
-    printf("Initializing OLED display...\n");
-    oled = OledDriver();  // Default constructor
-    if (oled.init()) {
-        g_display_available = true;
-        printf("OLED display initialized\n");
-        oled.clear();
-        oled.print("CNC Controller", 0, 0);
-        oled.print("Initializing...", 0, 16);
-        oled.update();
-        gpio_hal_delay_ms(1000);
+    // Initialize RepRapDiscount LCD (ST7920, SPI por software)
+    printf("Initializing RepRapDiscount LCD (ST7920 SPI)...\n");
+    if (g_lcd.init(LCD_SCK_PIN, LCD_MOSI_PIN, LCD_CS_PIN)) {
+        g_lcd_available = true;
+        lcd_ui_init(&g_lcd);
+        printf("LCD ST7920 initialized (SCLK GPIO%d, MOSI GPIO%d, CS GPIO%d)\n",
+               LCD_SCK_PIN, LCD_MOSI_PIN, LCD_CS_PIN);
+        g_lcd.clear();
+        g_lcd.write_row(0, "CNC Controller");
+        g_lcd.write_row(1, "RepRapDiscount");
+        g_lcd.write_row(2, "Inicializando...");
+        g_lcd.update();
+        gpio_hal_delay_ms(300);
     } else {
-        g_display_available = false;
-        printf("Warning: OLED display not detected, continuing in console-only mode\n");
+        g_lcd_available = false;
+        printf("Warning: LCD ST7920 not initialized, trying OLED...\n");
+        oled = OledDriver();  // Default constructor
+        if (oled.init()) {
+            g_oled_available = true;
+            printf("OLED display initialized\n");
+            oled.clear();
+            oled.print("CNC Controller", 0, 0);
+            oled.print("Initializing...", 0, 16);
+            oled.update();
+            gpio_hal_delay_ms(1000);
+        } else {
+            g_oled_available = false;
+            printf("Warning: display not detected, continuing in console-only mode\n");
+        }
+    }
+    g_display_available = g_lcd_available || g_oled_available;
+
+    // Encoder del panel RepRapDiscount (A/B/SW a GND, pull-up interno)
+    if (g_lcd_available) {
+        if (g_encoder.init(ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN)) {
+            g_encoder_ready = true;
+            printf("Encoder initialized (A GPIO%d, B GPIO%d, SW GPIO%d)\n",
+                   ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN);
+        } else {
+            g_encoder_ready = false;
+            printf("Warning: encoder not initialized (check free GPIO%d/%d/%d)\n",
+                   ENCODER_A_PIN, ENCODER_B_PIN, ENCODER_BTN_PIN);
+        }
     }
 
     // Initialize stepper motors
@@ -136,7 +176,11 @@ static void app_init_hardware(void) {
 // Refresca el OLED con la posicion actual de los 3 ejes.
 // Se usa desde main, el menu de consola y el hilo de pantalla.
 static void app_refresh_display_unlocked(void) {
-    if (!g_display_available) return;
+    if (g_lcd_available) {
+        lcd_ui_render();
+        return;
+    }
+    if (!g_oled_available) return;
     CncPosition p = stepper_get_position();
     float mp[3] = { p.x, p.y, p.z };
     float wp[3];
@@ -197,18 +241,47 @@ static void* display_thread_fn(void* arg) {
     return NULL;
 }
 
+// Lee el encoder periodicamente y atiende el menu de la pantalla.
+static void* encoder_thread_fn(void* arg) {
+    (void)arg;
+    while (g_encoder_running) {
+        gpio_hal_delay_ms(1);
+        if (!g_encoder_running) break;
+        int delta = 0;
+        bool click = false;
+        g_encoder.poll(&delta, &click);
+        if (delta != 0 || click) lcd_ui_input(delta, click);
+    }
+    return NULL;
+}
+
 static void app_display_thread_start(void) {
-    if (!g_display_available) return;
-    g_display_running = true;
-    if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
-        g_display_running = false;
-        printf("Warning: display refresh thread could not start\n");
-    } else {
-        g_display_started = true;
+    if (g_display_available) {
+        g_display_running = true;
+        if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
+            g_display_running = false;
+            printf("Warning: display refresh thread could not start\n");
+        } else {
+            g_display_started = true;
+        }
+    }
+    if (g_lcd_available && g_encoder_ready) {
+        g_encoder_running = true;
+        if (pthread_create(&g_encoder_thread, NULL, encoder_thread_fn, NULL) != 0) {
+            g_encoder_running = false;
+            printf("Warning: encoder thread could not start\n");
+        } else {
+            g_encoder_started = true;
+        }
     }
 }
 
 static void app_display_thread_stop(void) {
+    g_encoder_running = false;
+    if (g_encoder_started) {
+        pthread_join(g_encoder_thread, NULL);
+        g_encoder_started = false;
+    }
     g_display_running = false;
     if (g_display_started) {
         pthread_join(g_display_thread, NULL);
@@ -219,6 +292,11 @@ static void app_display_thread_stop(void) {
 
 // Show startup screen on OLED
 static void app_show_startup_screen(void) {
+    if (g_lcd_available) {
+        lcd_ui_render();
+        return;
+    }
+    if (!g_oled_available) return;
     oled.clear();
     oled.print("CNC Controller", 0, 0);
     oled.print("Version: " VERSION, 0, 16);
@@ -235,8 +313,8 @@ static void app_auto_home_start(void) {
 
     printf("Auto-homing axes on startup...\n");
 
-    // Show homing status on OLED (solo si hay display)
-    if (g_display_available) {
+    // Show homing status on OLED (solo si hay OLED)
+    if (g_oled_available) {
         pthread_mutex_lock(&g_oled_mutex);
         oled.clear();
         oled.print("Auto-homing...", 0, 20);
@@ -361,7 +439,8 @@ int main(int argc, char* argv[]) {
     app_display_thread_stop();   // Detener refresco del OLED
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs
-    oled.clear();                // Clear OLED
+    if (g_lcd_available) g_lcd.shutdown();
+    oled.clear();                // Clear OLED (no-op si no se uso)
     oled.update();               // Update display
     gpio_hal_close();            // Close GPIO subsystem
 

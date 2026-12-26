@@ -70,6 +70,20 @@
 #define OLED_HEIGHT 64
 #define OLED_I2C_ADDR 0x3C
 
+// === REPRAPDISCOUNT FULL GRAPHIC LCD (ST7920) - SPI por software ===
+// SCLK y MOSI son los pines SPI0 (GPIO11/GPIO10). CS se controla por GPIO7
+// porque el CE0 de hardware (GPIO8) esta ocupado por STEP X.
+#define LCD_SCK_PIN   11   // GPIO11 (pin 23) - ST7920 SCLK
+#define LCD_MOSI_PIN  10   // GPIO10 (pin 19) - ST7920 MOSI
+#define LCD_CS_PIN    7    // GPIO7  (pin 26) - ST7920 CS
+
+// Encoder rotativo + boton del panel RepRapDiscount (A/B/SW a GND, pull-up).
+// GPIO2/3 son I2C1: desactivar I2C (en esta rama no se usa la OLED).
+// Si el giro sale al reves, intercambiar A y B.
+#define ENCODER_A_PIN   9  // GPIO9 (pin 21) - encoder A
+#define ENCODER_B_PIN   2  // GPIO2 (pin 3)  - encoder B
+#define ENCODER_BTN_PIN 3  // GPIO3 (pin 5)  - pulsador del encoder
+
 // === MENU CONFIGURATION ===
 #define MENU_SHOW_STATUS       true
 #define MENU_SHOW_ORIGIN       true

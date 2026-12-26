@@ -27,10 +27,28 @@ numero es el GPIO BCM (no el numero de pin fisico).
 | Husillo (rele) | salida | 14 |
 | Refrigerante (rele) | salida | 15 |
 | Beep del menu | salida | 0 |
-| OLED SSD1306 | SDA | 2 |
-| OLED SSD1306 | SCL | 3 |
-
+| LCD ST7920 | CS / MOSI / SCLK | 7 / 10 / 11 (`LCD_*_PIN`, SPI por software) |
+| Encoder RepRapDiscount | A / B / boton | 9 / 2 / 3 (`ENCODER_*_PIN`, a GND con pull-up) |
 | Sonda (touch) | entrada | 18 (`probe_pin` en `cnc.conf`, activo bajo con pull-up) |
+
+### RepRapDiscount Full Graphic Smart Controller (ST7920 + encoder)
+
+| Senal | GPIO BCM | Pin fisico |
+|-------|----------|------------|
+| LCD SCLK | 11 | 23 |
+| LCD MOSI | 10 | 19 |
+| LCD CS | 7 | 26 |
+| Encoder A | 9 | 21 |
+| Encoder B | 2 | 3 |
+| Encoder boton | 3 | 5 |
+| LCD 5V / GND | - | 5V (pin 2/4) / GND (pin 6) |
+
+El ST7920 se maneja en modo texto 16x4 con SPI por software. El encoder gira
+la seleccion del menu en la pantalla y el pulsador ejecuta el item. Los pines
+GPIO2/3 son I2C1: desactivar I2C (`sudo raspi-config`, Interface Options > I2C >
+Disable) porque en esta rama la OLED no se usa. No activar el SPI de hardware
+(`dtparam=spi=on`): su CE0 es GPIO8, que aqui es STEP X. Si el encoder gira al
+reves, intercambiar los cables A y B.
 
 Polaridades y sentido (en `cnc.conf`, con sus valores por defecto):
 
