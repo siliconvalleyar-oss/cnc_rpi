@@ -466,7 +466,7 @@ Res motion_to(const double t[3], double feed, bool rapid) {
             if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
                 static const char* names[3] = { "X", "Y", "Z" };
                 fail("Limite blando %s: %.3f (rango 0..%.0f maq.)%s", names[a], t[a], max_mm,
-                     (a == 2 && t[a] < 0.0) ? " - Fije origen Z en la superficie (opcion 5)" : "");
+                     (a == 2) ? " - Fije origen Z en la superficie (opcion 5)" : "");
                 return RS_ERR;
             }
         }
@@ -1346,17 +1346,15 @@ void gcode_set_origin_here(void) {
 }
 
 void gcode_set_origin_after_home(void) {
-    // Tras el homing se fija el cero de trabajo en X/Y (esquina de homing).
-    // El eje Z queda en coordenadas de maquina (offset 0) para que los
-    // G-code con Z positivo (p.ej. G0 Z5) no salgan del recorrido cuando el
-    // homing de Z esta en el maximo.
+    // Tras el homing se fija el cero de trabajo en la posicion de homing de
+    // X, Y y Z. Con Z homing hacia MAX, Z=0 queda arriba y los G-code con
+    // Z negativo (p.ej. G1 Z-1.5) bajan dentro del recorrido. Si el origen
+    // de trabajo se fija en la superficie con la opcion 5, Z positivo sube.
     gcode_sync_position();
-    for (int a = 0; a < 2; a++) {
+    for (int a = 0; a < 3; a++) {
         M.g92[a] = 0;
         M.g5x[wcs_index()][a] = M.pos[a] - M.tlo[a];
     }
-    M.g92[2] = 0;
-    M.g5x[wcs_index()][2] = 0;
     wcs_save();
 }
 

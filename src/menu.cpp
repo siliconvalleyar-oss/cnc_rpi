@@ -179,7 +179,7 @@ static void action_home_all(void) {
     if (ok && cnf.zero_after_home) gcode_set_origin_after_home();
     sync_parser_to_stepper();
     if (ok)
-        printf("Homing terminado. Origen de trabajo XY fijado en la posicion actual (Z en maquina).\n");
+        printf("Homing terminado. Origen de trabajo XYZ fijado en la posicion actual (Z=0 arriba).\n");
     else
         printf("ERROR: homing incompleto. Revise los finales de carrera y la configuracion.\n");
     app_refresh_display();

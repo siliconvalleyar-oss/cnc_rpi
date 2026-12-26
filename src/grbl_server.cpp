@@ -243,6 +243,7 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
     g_hold = false;
     gcode_request_hold(false);
     bool ok = (axis < 0) ? limits_home_all() : limits_homming_axis(axis);
+    if (ok && axis < 0 && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
     stepper_set_enable(false);
     g_homing = false;

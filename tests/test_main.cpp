@@ -550,6 +550,31 @@ static void test_vars_flow(void) {
     reset_all();
 }
 
+static void test_origin_after_home(void) {
+    reset_all();
+    // Homing con Z hacia MAX: el cero de trabajo Z queda arriba.
+    stepper_set_position(0.0f, 0.0f, cnf.z_max_travel);
+    gcode_sync_position();
+    gcode_set_origin_after_home();
+    float m[3] = { 0.0f, 0.0f, cnf.z_max_travel };
+    float w[3];
+    gcode_mpos_to_wpos(m, w);
+    CHECK_NEAR(w[0], 0.0, 1e-4);
+    CHECK_NEAR(w[1], 0.0, 1e-4);
+    CHECK_NEAR(w[2], 0.0, 1e-4);
+
+    // G1 Z-1.5 baja 1.5 mm desde el tope y G0 Z0 vuelve al tope.
+    CHECK(gcode_exec_line("G90"));
+    CHECK(gcode_exec_line("G1 Z-1.5 F600"));
+    float x, y, z;
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(z, cnf.z_max_travel - 1.5, 0.05);
+    CHECK(gcode_exec_line("G0 Z0"));
+    gcode_parser_get_position(&x, &y, &z);
+    CHECK_NEAR(z, cnf.z_max_travel, 0.05);
+    reset_all();
+}
+
 static void test_process_file(void) {
     reset_all();
     FILE* f = fopen("ok.nc", "w");
@@ -613,6 +638,7 @@ int main(void) {
     test_probe();
     test_new_features();
     test_vars_flow();
+    test_origin_after_home();
     test_process_file();
 
     remove("wcs.conf");
