@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -80,8 +82,17 @@ std::deque<Cmd> g_q;
 
 std::thread g_tcp_thread;
 std::thread g_exec_thread;
+std::mutex g_conns_mu;
+std::vector<std::thread> g_conn_threads;
 int g_listen_fd = -1;
 int g_serial_fd = -1;
+
+void connection_reader(std::shared_ptr<Conn> c);
+
+void spawn_reader(const std::shared_ptr<Conn>& conn) {
+    std::lock_guard<std::mutex> lk(g_conns_mu);
+    g_conn_threads.emplace_back(connection_reader, conn);
+}
 
 std::string trim_ws(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -232,6 +243,7 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
     g_hold = false;
     gcode_request_hold(false);
     bool ok = (axis < 0) ? limits_home_all() : limits_homming_axis(axis);
+    if (ok && axis < 0 && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
     stepper_set_enable(false);
     g_homing = false;
@@ -288,6 +300,22 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line.compare(0, 4, "$13=") == 0) {
         int v = atoi(line.c_str() + 4);
         g_report_inch = (v != 0);
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$13") {
+        char b[32];
+        snprintf(b, sizeof b, "$13=%d\r\n", g_report_inch.load() ? 1 : 0);
+        c->send(b);
+        c->send("ok\r\n");
+        return;
+    }
+    if (strcasecmp(line.c_str(), "$pinstate") == 0) {
+        c->send("ok\r\n");
+        return;
+    }
+    if (strcasecmp(line.c_str(), "$#=_tool_offset") == 0) {
+        c->send("[PARAM:_TOOL_OFFSET=0]\r\n");
         c->send("ok\r\n");
         return;
     }
@@ -543,7 +571,7 @@ void tcp_server_loop() {
         setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         printf("GRBL TCP: cliente conectado %s\n", inet_ntoa(cli.sin_addr));
         auto conn = std::make_shared<Conn>(cfd, true);
-        std::thread(connection_reader, conn).detach();
+        spawn_reader(conn);
     }
     if (g_listen_fd >= 0) {
         close(g_listen_fd);
@@ -604,7 +632,8 @@ void grbl_server_start(void) {
             g_serial_fd = fd;
             printf("GRBL serie: usando %s a 115200\n", path);
             auto conn = std::make_shared<Conn>(fd, false);
-            std::thread(connection_reader, conn).detach();
+            conn->send(kGreeting);
+            spawn_reader(conn);
         }
     }
 }
@@ -621,11 +650,18 @@ void grbl_server_stop(void) {
     if (g_listen_fd >= 0) {
         shutdown(g_listen_fd, SHUT_RDWR);
     }
-    if (g_serial_fd >= 0) {
-        close(g_serial_fd);
-        g_serial_fd = -1;
-    }
+    // Los hilos lectores cierran sus propios descriptores (TCP y serie).
+    // Solo se espera a que terminen para evitar doble close.
     if (g_tcp_thread.joinable()) g_tcp_thread.join();
+    std::vector<std::thread> readers;
+    {
+        std::lock_guard<std::mutex> lk(g_conns_mu);
+        readers.swap(g_conn_threads);
+    }
+    for (auto& t : readers) {
+        if (t.joinable()) t.join();
+    }
+    g_serial_fd = -1;
     if (g_exec_thread.joinable()) g_exec_thread.join();
     {
         std::lock_guard<std::mutex> lk(g_qmu);

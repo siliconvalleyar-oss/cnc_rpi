@@ -15,7 +15,7 @@ El controlador ahora incluye una capa de comunicación UART que permite conectar
 - **Datos:** 8 bits
 - **Paridad:** Ninguna
 - **Bits de parada:** 1 (8N1)
-- **Puerto:** `/dev/ttyS0` (o `/dev/ttyAMA0` según modelo RPi)
+- **Puerto:** `/dev/ttyAMA0` en Raspberry Pi Zero 2 W (Pi 3/4/5: usar el que exista, `ttyAMA0` o `ttyS0`)
 
 ## 2. Secuencia de inicialización
 
@@ -128,7 +128,7 @@ ncSender espera reportes de estado en el formato:
 
 ### 6.1 Conectar ncSender al controlador Raspberry Pi
 
-1. ncSender abre `/dev/ttyS0` a 115200 baud
+1. ncSender abre el puerto configurado (`/dev/ttyAMA0` en Pi Zero 2 W) a 115200 baud
 2. Controlador envía inmediatamente `0x18` (soft reset)
 3. ncSender lee la respuesta y detecta el firmware
 4. Se envía la secuencia de inicialización: `$G`, `$#`, `$$`, `$N0`
@@ -156,13 +156,12 @@ ncSender espera reportes de estado en el formato:
 Habilitar UART:
 
 ```bash
-# Para RPi 3/4: usar /dev/ttyS0
 sudo raspi-config
 # Interfacing Options -> Serial -> Yes
 # Reiniciar el sistema
 
 # Verificar puerto
-ls -la /dev/ttyS0
+ls -la /dev/ttyAMA0 /dev/ttyS0
 # Verificar que el grupo sea correcto
 groups $USER
 # Agregar al grupo si es necesario: sudo usermod -aG dialout $USER
@@ -174,10 +173,9 @@ En `cnc.conf` o mediante el menú:
 
 ```ini
 # Puerto serie serial
-serial_port = /dev/ttyS0
+serial_port = ttyAMA0
 
-# Baud rate (debe ser 115200 para compatibilidad con ncSender)
-serial_baud = 115200
+# El baud rate es fijo 115200 en el codigo (open_serial_raw)
 ```
 
 ### 7.3 Permisos
@@ -198,8 +196,8 @@ sudo usermod -aG dialout $USER
 
 La implementación se encuentra en:
 
-- `src/serial_comm.cpp` - Implementación del puerto serie y protocolo
-- `include/serial_comm.h` - Declaraciones de la clase SerialComm
+- `src/grbl_server.cpp` - Servidor GRBL por TCP y puerto serie (usado por ncSender)
+- `src/serial_comm.cpp` / `include/serial_comm.h` - Cliente serie de pruebas (no usado por la app)
 - `docs/NCSENDER.md` - Esta documentación
 
 ### 8.2 Clase SerialComm - Métodos principales
@@ -249,7 +247,7 @@ struct StatusReportData {
 
 | Síntoma | Causa | Solución |
 |---------|-------|----------|
-| ncSender no conecta | Puerto incorrecto o sin permisos | Verificar `/dev/ttyS0` y permisos `dialout` |
+| ncSender no conecta | Puerto incorrecto o sin permisos | Verificar `/dev/ttyAMA0` (o `/dev/ttyS0`) y permisos `dialout` |
 | Comandos no reconocidos | Baud rate incorrecto | Asegurar `115200` en ambos extremos |
 | Reportes de estado vacíos | Timeout en la respuesta | Verificar que el firmware responda rápidamente |
 | Soft reset no funciona | El primer byte no se envía | El `0x18` debe enviarse inmediatamente después de abrir el puerto |
@@ -261,9 +259,9 @@ Para depurar la comunicación serie:
 
 ```bash
 # Ver datos crudos en el terminal
-screen /dev/ttyS0 115200
+screen /dev/ttyAMA0 115200
 # O usar minicom
-minicom -D /dev/ttyS0 -b 115200
+minicom -D /dev/ttyAMA0 -b 115200
 
 # Ver logs de la aplicación
 ./bin/App 2>&1 | grep -i serial
@@ -271,9 +269,79 @@ minicom -D /dev/ttyS0 -b 115200
 ./bin/App --conf cnc.conf
 ```
 
-## 10. Licencia y legal
+### 9.3 Análisis de causa raíz - Por qué falla la comunicación serie ncSender
 
-Este documento y el código fuente están bajo la misma licencia que el proyecto base. El conocimiento de los protocolos ncSender se usa para garantizar compatibilidad sin copiar código con derechos de autor.
+Basado en logs del sistema y análisis de ingeniería senior, el problema principal de comunicación serie se debe a:
+
+| Symptom | Root Cause | Solution |
+|---------|-----------|----------|
+| **"No CNC greeting received within 15s, disconnecting (wrong device?)"** | **Mismatch de puertos**: `/dev/ttyUSB0` (PC FT232RL) ≠ `/dev/ttyS0`/`/dev/ttyAMA0` (Raspberry Pi) | Configurar `serial_port = ttyAMA0` en `cnc.conf` (o el puerto que exista) |
+| Timeout en 8+ intentos de conexión | Cada intento tiene timeout de 15s, se agotan los intentos antes de lograr conexión exitosa | Usar Ethernet TCP (puerto 2323) o corregir configuración serie |
+| "wrong device?" en logs | El firmware de Raspberry Pi está en un puerto distinto al que espera ncSender | Verificar `enable_uart=1` en `/boot/config.txt` |
+| Comandos no reconocidos | Baud rate inconsistente entre PC y Raspberry Pi | Asegurar `115200` en ambos extremos y en `cnc.conf` |
+
+#### Causas detalladas:
+
+1. **Configuración incorrecta de puerto serie** (`cnc.conf:93`)
+   - En esta placa (Raspberry Pi Zero 2 W) el UART de GPIO14/15 es `/dev/ttyAMA0`
+   - En Raspberry Pi 5, el mini-UART está mapeado como `/dev/ttyS0`
+   - **Solución**: usar `serial_port = ttyAMA0` en Pi Zero 2 W y `ttyS0` en Pi 5 (en `cnc.conf` ya está `ttyAMA0`)
+
+2. **UART deshabilitado en hardware** (`/boot/config.txt`)
+   - El puerto serie debe estar habilitado: `enable_uart=1`
+   - Sin esto, `/dev/ttyAMA0`/`/dev/ttyS0` no funcionará aunque esté configurado en `cnc.conf`
+   - **Solución**: Añadir `enable_uart=1` a `/boot/config.txt` y reiniciar
+
+3. **Permisos de usuario** (dialout group)
+   - El usuario debe pertenecer al grupo `dialout` para acceder al puerto sin `sudo`
+   - **Solución**: `sudo usermod -aG dialout $USER` y cerrar sesión
+
+4. **Configuración de baud rate inconsistente**
+   - Debe ser `115200` en `cnc.conf`, en el firmware de GRBL y en el cliente ncSender
+   - **Solución**: Verificar consistencia en todos los extremos (ya configurado en `cnc.conf` y `serial_comm.cpp`)
+
+5. **Conexión física incorrecta** (PC con FT232RL)
+   - El puerto `/dev/ttyUSB0` en PC Linux no es el mismo que `/dev/ttyAMA0` en Raspberry Pi
+   - **Solución**: Usar comunicación TCP/Ethernet (puerto 2323) o conectar FT232RL al GPIO UART de la Raspberry Pi
+
+#### Flujo de trabajo recomendado:
+
+**Opción A - Puerto serie (después de configurar hardware):**
+```bash
+# 1. Habilitar UART en /boot/config.txt
+enable_uart=1
+# Reiniciar Raspberry Pi
+
+# 2. Configurar cnc.conf
+serial_port = ttyAMA0
+
+# 3. Agregar usuario al grupo dialout
+sudo usermod -aG dialout $USER
+
+# 4. Ejecutar la aplicación
+./bin/App
+```
+
+**Opción B - Comunicación TCP/Ethernet (recomendado para evitar problemas de puerto):**
+```bash
+# 1. Ejecutar servidor GRBL TCP en Raspberry Pi
+python3 grbl_tcp_server_complete.py -p 2323
+
+# 2. Conectar ncSender al servidor TCP
+#    Dirección: tcp://<dirección-IP-de-Raspberry-Pi>:2323
+
+# 3. La secuencia de inicialización es idéntica:
+#    0x18 (soft-reset) → $G → $# → $$ → $N0
+```
+
+### 9.4 Resumen de cambios de ingeniería
+
+Este documento fue actualizado para reflejar el análisis de causa raíz del fallo en la comunicación serie ncSender. Los cambios clave incluyen:
+
+1. **Configuración de puerto**: `serial_port = ttyAMA0` en Raspberry Pi Zero 2 W (`ttyS0` en Raspberry Pi 5)
+2. **Documentación del problema raíz**: Mismatch de puertos como causa principal de los timeouts
+3. **Añadida la opción TCP/Ethernet**: Como alternativa confiable cuando la configuración serie presenta problemas
+4. **Requisitos de hardware**: `enable_uart=1` en `/boot/config.txt` es obligatorio para que el puerto serie funcione
 
 *Documento generado para el proyecto CNC Raspberry Pi con compatibilidad ncSender.*
 
@@ -373,7 +441,7 @@ python3 grbl_tcp_server6.py
 
 ### 11.8 Diferencias entre UART y Ethernet
 
-| Aspecto | UART (/dev/ttyS0) | Ethernet (TCP 2323) |
+| Aspecto | UART (/dev/ttyAMA0) | Ethernet (TCP 2323) |
 |---------|-------------------|---------------------|
 | Conexión | Physical serial cable | TCP/IP network |
 | Dirección | Puerto device | IP + puerto |
