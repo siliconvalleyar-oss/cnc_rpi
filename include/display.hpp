@@ -19,6 +19,8 @@ public:
     virtual void backlightOff() = 0;
     virtual void displayOn() = 0;
     virtual void displayOff() = 0;
+    // Caracteres que se deben escribir juntos, desde una columna multiplo de este valor.
+    virtual int getCellWidth() const { return 1; }
 };
 
 #endif // DISPLAY_HPP
