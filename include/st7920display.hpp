@@ -6,7 +6,7 @@
 #include <string>
 
 static constexpr const char* DEFAULT_CHIP = "/dev/gpiochip0";
-static constexpr unsigned DEFAULT_CS_PIO   = 8;   // GPIO 8  -> LCD pin 4 (RS/CS)
+static constexpr unsigned DEFAULT_CS_PIO   = 9;   // GPIO 9  -> LCD pin 4 (RS/CS)
 static constexpr unsigned DEFAULT_CLK_PIO  = 11;  // GPIO 11 -> LCD pin 6 (EN/SCLK)
 static constexpr unsigned DEFAULT_DATA_PIO = 10;  // GPIO 10 -> LCD pin 5 (RW/SID)
 
