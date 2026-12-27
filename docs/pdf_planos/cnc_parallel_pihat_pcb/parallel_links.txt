@@ -1,0 +1,13 @@
+https://byte2bot.com/blogs/instructions/setting-up-and-troubleshooting-the-pi-parallel-hat
+
+https://cdn.shopify.com/s/files/1/0727/8601/8601/files/ParallelPiHatSchematicRev2.pdf?v=1707368836
+
+https://cdn.shopify.com/s/files/1/0727/8601/8601/files/PiBreakoutStandoffs_v8.stl?v=1704094132
+
+https://byte2bot.com/collections/raspberry-pi-hats/products/parallel-port-raspberry-pi-hat
+
+
+https://github.com/Byte2Bot/CNC-Serial/tree/First-Commit
+
+
+

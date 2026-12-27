@@ -54,6 +54,10 @@ struct Modal {
 Modal M;
 int g_line = 0;
 bool g_stop = false;
+bool g_z_clamp_warned = false;
+// Margen (mm) por encima del tope de Z que se limita al tope en vez de fallar,
+// para alturas de retraccion positivas (p.ej. G0 Z5) con Z=0 arriba.
+constexpr double Z_CLAMP_MARGIN_MM = 10.0;
 
 // Señales de subprogramas M98/M99 entre el interprete y el ejecutor de archivo.
 bool g_sub_return = false;
@@ -459,14 +463,26 @@ void out_pin(int pin, int on_level, bool on) {
 void spindle_apply(bool on) { out_pin(cnf.spindle_pin, cnf.spindle_level, on); }
 void coolant_apply(bool on) { out_pin(cnf.coolant_pin, cnf.coolant_level, on); }
 
-Res motion_to(const double t[3], double feed, bool rapid) {
+Res motion_to(const double t_in[3], double feed, bool rapid) {
+    double t[3] = { t_in[0], t_in[1], t_in[2] };
     if (cnf.soft_limits) {
         for (int a = 0; a < 3; a++) {
             double max_mm = a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+            if (a == 2 && t[2] > max_mm + 1e-4 &&
+                t[2] <= max_mm + Z_CLAMP_MARGIN_MM + 1e-4) {
+                if (!g_z_clamp_warned) {
+                    g_z_clamp_warned = true;
+                    printf("Aviso: Z %.3f sobre el tope, limitado a %.3f. "
+                           "Fije origen Z en la superficie (opcion 5) si necesita Z+.\n",
+                           t[2], max_mm);
+                }
+                t[2] = max_mm;
+                continue;
+            }
             if (t[a] < -1e-4 || t[a] > max_mm + 1e-4) {
                 static const char* names[3] = { "X", "Y", "Z" };
                 fail("Limite blando %s: %.3f (rango 0..%.0f maq.)%s", names[a], t[a], max_mm,
-                     (a == 2 && t[a] < 0.0) ? " - Fije origen Z en la superficie (opcion 5)" : "");
+                     (a == 2) ? " - Fije origen Z en la superficie (opcion 5)" : "");
                 return RS_ERR;
             }
         }
@@ -1346,17 +1362,15 @@ void gcode_set_origin_here(void) {
 }
 
 void gcode_set_origin_after_home(void) {
-    // Tras el homing se fija el cero de trabajo en X/Y (esquina de homing).
-    // El eje Z queda en coordenadas de maquina (offset 0) para que los
-    // G-code con Z positivo (p.ej. G0 Z5) no salgan del recorrido cuando el
-    // homing de Z esta en el maximo.
+    // Tras el homing se fija el cero de trabajo en la posicion de homing de
+    // X, Y y Z. Con Z homing hacia MAX, Z=0 queda arriba y los G-code con
+    // Z negativo (p.ej. G1 Z-1.5) bajan dentro del recorrido. Si el origen
+    // de trabajo se fija en la superficie con la opcion 5, Z positivo sube.
     gcode_sync_position();
-    for (int a = 0; a < 2; a++) {
+    for (int a = 0; a < 3; a++) {
         M.g92[a] = 0;
         M.g5x[wcs_index()][a] = M.pos[a] - M.tlo[a];
     }
-    M.g92[2] = 0;
-    M.g5x[wcs_index()][2] = 0;
     wcs_save();
 }
 
@@ -1443,6 +1457,7 @@ void gcode_request_stop(void) {
 void gcode_soft_reset(void) {
     g_stop_req = false;
     g_stop = false;
+    g_z_clamp_warned = false;
     g_hold_req = false;
     g_paused = false;
     g_running = false;
@@ -1552,6 +1567,7 @@ bool gcode_parser_process_file(const char* filename) {
     M.spindle = 0;
 
     g_stop = false;
+    g_z_clamp_warned = false;
     g_line = 0;
     g_running = true;
     g_paused = false;
