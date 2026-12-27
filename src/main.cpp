@@ -17,7 +17,7 @@
 #include "config.h"
 #include "stepper.h"
 #include "cnc_limits.h"
-#include "oled_driver.h"
+#include "st7920display.hpp"
 #include "beep.h"
 #include "gcode.h"
 #include "menu.h"
@@ -27,7 +27,7 @@
 #include "grbl_server.h"
 
 // Global instances
-OledDriver oled;
+St7920Display oled;
 SerialComm serial;
 
 // System state enumeration
@@ -86,21 +86,20 @@ static void app_init_hardware(void) {
     // El servidor GRBL (TCP 2323 y serie) se inicia en main() cuando el
     // resto de subsistemas ya estan listos.
 
-    // Initialize OLED display (I2C via /dev/i2c-1)
-    printf("Initializing OLED display...\n");
-    oled = OledDriver();  // Default constructor
-    if (oled.init()) {
-        g_display_available = true;
-        printf("OLED display initialized\n");
-        oled.clear();
-        oled.print("CNC Controller", 0, 0);
-        oled.print("Initializing...", 0, 16);
-        oled.update();
-        gpio_hal_delay_ms(1000);
-    } else {
-        g_display_available = false;
-        printf("Warning: OLED display not detected, continuing in console-only mode\n");
-    }
+    // Initialize ST7920 display (GPIO bit-banged)
+    printf("Initializing ST7920 display...\n");
+    oled = St7920Display();
+    oled.init();
+    g_display_available = true;
+    printf("ST7920 display initialized\n");
+    oled.clear();
+    oled.setCursor(0, 0);
+    oled.writeString("CNC Controller");
+    oled.setCursor(0, 1);
+    oled.writeString("Initializing...");
+    oled.displayOn();
+    oled.backlightOn();
+    gpio_hal_delay_ms(1000);
 
     // Initialize stepper motors
     printf("Initializing stepper motors...\n");
@@ -144,31 +143,38 @@ static void app_refresh_display_unlocked(void) {
     char line[24];
 
     oled.clear();
-    oled.print_row("CNC Controller", 0);
+    oled.setCursor(0, 0);
+    oled.writeString("CNC Controller");
 
     snprintf(line, sizeof(line), "X: %9.2f mm", p.x);
-    oled.print_row(line, 1);
+    oled.setCursor(0, 1);
+    oled.writeString(line);
     snprintf(line, sizeof(line), "Y: %9.2f mm", p.y);
-    oled.print_row(line, 2);
+    oled.setCursor(0, 2);
+    oled.writeString(line);
     snprintf(line, sizeof(line), "Z: %9.2f mm", p.z);
-    oled.print_row(line, 3);
+    oled.setCursor(0, 3);
+    oled.writeString(line);
 
-    oled.print_row("----------------", 4);
+    oled.setCursor(0, 4);
+    oled.writeString("----------------");
 
     GcodeProgress pr = gcode_parser_get_progress();
     float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
                                       : stepper_get_feed_rate();
     snprintf(line, sizeof(line), "F:%4.0f %d%%", feed, stepper_get_feed_override());
-    oled.print_row(line, 5);
+    oled.setCursor(0, 5);
+    oled.writeString(line);
 
     const char* st = stepper_estop_triggered() ? "ALARM"
-                   : pr.paused ? "HOLD"
-                   : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
+                       : pr.paused ? "HOLD"
+                       : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
     if (pr.running)
         snprintf(line, sizeof(line), "%s L%d/%d", st, pr.line, pr.total_lines);
     else
         snprintf(line, sizeof(line), "Estado: %s", st);
-    oled.print_row(line, 6);
+    oled.setCursor(0, 6);
+    oled.writeString(line);
 
     if (pr.running) {
         const char* base = strrchr(pr.file, '/');
@@ -177,8 +183,9 @@ static void app_refresh_display_unlocked(void) {
     } else {
         snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
     }
-    oled.print_row(line, 7);
-    oled.update();
+    oled.setCursor(0, 7);
+    oled.writeString(line);
+    oled.displayOn();
 }
 
 void app_refresh_display(void) {
@@ -217,13 +224,16 @@ static void app_display_thread_stop(void) {
 }
 
 
-// Show startup screen on OLED
+// Show startup screen on ST7920
 static void app_show_startup_screen(void) {
     oled.clear();
-    oled.print("CNC Controller", 0, 0);
-    oled.print("Version: " VERSION, 0, 16);
-    oled.print("Initializing HW...", 0, 32);
-    oled.update();
+    oled.setCursor(0, 0);
+    oled.writeString("CNC Controller");
+    oled.setCursor(0, 1);
+    oled.writeString("Version: " VERSION);
+    oled.setCursor(0, 2);
+    oled.writeString("Initializing HW...");
+    oled.displayOn();
 }
 
 // Handle auto-homing at startup
@@ -235,12 +245,12 @@ static void app_auto_home_start(void) {
 
     printf("Auto-homing axes on startup...\n");
 
-    // Show homing status on OLED (solo si hay display)
+    // Show homing status on ST7920 (solo si hay display)
     if (g_display_available) {
         pthread_mutex_lock(&g_oled_mutex);
         oled.clear();
-        oled.print("Auto-homing...", 0, 20);
-        oled.update();
+        oled.setCursor(0, 0);
+        oled.writeString("Auto-homing...");
         pthread_mutex_unlock(&g_oled_mutex);
     }
 
@@ -358,11 +368,11 @@ int main(int argc, char* argv[]) {
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
     grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
-    app_display_thread_stop();   // Detener refresco del OLED
+    app_display_thread_stop();   // Detener refresco del ST7920
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs
-    oled.clear();                // Clear OLED
-    oled.update();               // Update display
+    oled.clear();                // Clear ST7920
+    oled.displayOn();
     gpio_hal_close();            // Close GPIO subsystem
 
     printf("CNC Controller terminated\n");

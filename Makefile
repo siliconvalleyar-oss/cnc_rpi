@@ -35,7 +35,7 @@ TARGET    := App
 BINARY    := $(BIN_DIR)/$(TARGET)
 
 # --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
+SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(filter-out $(SRC_DIR)/oled_driver.cpp,$(shell find $(SRC_DIR) -name '*.cpp')))
 # Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
 
@@ -64,7 +64,7 @@ endif
 
 # --- Flags comunes ------------------------------------------------------------
 # -DVERSION para mostrar la versión en tiempo de compilación (macro).
-CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled -I$(INC_DIR)/core -I. -I$(SRC_DIR)
+CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I. -I$(SRC_DIR)
 
 # Estándar C++17 y advertencias. sin -Werror para no romper el build.
 CXXFLAGS += -std=c++17 -Wall -Wextra -O2

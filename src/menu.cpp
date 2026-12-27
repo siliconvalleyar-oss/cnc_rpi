@@ -2,6 +2,7 @@
 #include "config.h"
 #include "beep.h"
 #include "serial_comm.h"
+#include "st7920display.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -537,13 +538,12 @@ void menu_run(void) {
                 case 8: action_config(); beep_ok(); break;
                 case 9: action_limits(); beep_ok(); break;
                 case 10: action_wcs(); beep_ok(); break;
-                case 0: {
+case 0: {
                     beep_exit();
                     printf("Saliendo. Apagando motores...\n");
                     gcode_parser_shutdown();
                     stepper_set_enable(false);
-                    oled.clear();
-                    oled.update();
+                    app_refresh_display();
                     g_menu_running = 0;
                     break;
                 }

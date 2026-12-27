@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "oled_driver.h"
+#include "st7920display.hpp"
 #include "stepper.h"
 #include "cnc_limits.h"
 #include "gcode.h"
@@ -21,7 +21,7 @@ void menu_set_running(bool running);
 // Limpieza (deja el menu detenido).
 void menu_cleanup(void);
 
-// Refresca el OLED con la posicion X/Y/Z (definido en main.cpp).
+// Refresca el display con la posicion X/Y/Z (definido en main.cpp).
 void app_refresh_display(void);
 
 #endif // _MENU_H_
