@@ -26,6 +26,9 @@ public:
 
     void init()       override;
     void clear()      override;
+    // Limpia la capa de texto (DDRAM) y toda la capa grafica (GDRAM 128x64).
+    // Deja el display en modo texto. Es lento (~0.5 s): usar solo al arrancar y salir.
+    void clearFull();
     void setCursor(uint8_t col, uint8_t row) override;
     void writeChar(char c) override;
     void writeString(const std::string& str) override;

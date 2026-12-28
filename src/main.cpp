@@ -92,7 +92,7 @@ static void app_init_hardware(void) {
     oled.init();
     g_display_available = true;
     printf("ST7920 display initialized\n");
-    oled.clear();
+    oled.clearFull();   // limpia DDRAM y GDRAM (128x64) al arrancar
     oled.setCursor(0, 0);
     oled.writeString("CNC Controller");
     oled.setCursor(0, 1);
@@ -193,11 +193,16 @@ static void app_display_thread_start(void) {
 }
 
 static void app_display_thread_stop(void) {
-    oled.clear();
     g_display_running = false;
     if (g_display_started) {
         pthread_join(g_display_thread, NULL);
         g_display_started = false;
+    }
+    // Limpiar despues de parar el hilo para que no queden residuos.
+    if (g_display_available) {
+        pthread_mutex_lock(&g_oled_mutex);
+        oled.clearFull();
+        pthread_mutex_unlock(&g_oled_mutex);
     }
 }
 
@@ -346,12 +351,9 @@ int main(int argc, char* argv[]) {
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
     grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
-    oled.clear();
-    app_display_thread_stop();   // Detener refresco del ST7920
+    app_display_thread_stop();   // Parar refresco y limpiar ST7920 (128x64)
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs
-    oled.clear();                // Clear ST7920
-    oled.displayOn();
     gpio_hal_close();            // Close GPIO subsystem
 
     printf("CNC Controller terminated\n");

@@ -179,6 +179,36 @@ void St7920Display::clear() {
     delayUs(2000);
 }
 
+void St7920Display::clearFull() {
+    // 1) Limpiar la capa de texto (DDRAM).
+    sendCmd(0x01);
+    delayUs(2000);
+
+    // 2) Pasar a instrucciones extendidas y activar modo grafico.
+    //    Datasheet: cambiar RE y G en comandos separados.
+    sendCmd(0x34); delayUs(100);
+    sendCmd(0x36); delayUs(100);
+
+    // 3) Escribir 0 en todo el GDRAM (128x64 = 1024 bytes).
+    //    Cada direccion vertical (0..31) cubre dos filas (y e y+32).
+    //    Con direccion horizontal 0, se escriben 32 bytes = 16 palabras
+    //    de 16 bits: 8 para la fila superior y 8 para la inferior.
+    for (uint8_t y = 0; y < 32; ++y) {
+        sendCmd(0x80 | y);      // direccion vertical
+        sendCmd(0x80);          // direccion horizontal = 0
+        for (int i = 0; i < 32; ++i)
+            sendData(0x00);
+    }
+
+    // 4) Volver a modo texto (G=0 y luego RE=0), display ON sin cursor
+    //    y limpiar de nuevo el DDRAM por seguridad.
+    sendCmd(0x34); delayUs(100);   // G = 0 (grafico apagado)
+    sendCmd(0x30); delayUs(100);   // instrucciones basicas
+    sendCmd(0x0C); delayUs(100);   // display ON, cursor OFF, blink OFF
+    sendCmd(0x01); delayUs(2000);  // limpiar DDRAM
+    sendCmd(0x06); delayUs(100);   // entry mode: inc, no shift
+}
+
 void St7920Display::setCursor(uint8_t col, uint8_t row) {
     static constexpr uint8_t DDRAM_BASE[4] = {0x80, 0x90, 0x88, 0x98};
     row &= 3;
