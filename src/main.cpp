@@ -88,7 +88,7 @@ static void app_init_hardware(void) {
 
     // Initialize ST7920 display (GPIO bit-banged)
     printf("Initializing ST7920 display...\n");
-    oled = St7920Display();
+    // 'oled' ya reservo sus GPIO en su constructor global: no crear otro.
     oled.init();
     g_display_available = true;
     printf("ST7920 display initialized\n");
@@ -137,53 +137,30 @@ static void app_init_hardware(void) {
 static void app_refresh_display_unlocked(void) {
     if (!g_display_available) return;
     CncPosition p = stepper_get_position();
-    float mp[3] = { p.x, p.y, p.z };
-    float wp[3];
-    gcode_mpos_to_wpos(mp, wp);
-    char line[24];
+    char line[17];   // 16 columnas + '\0' (snprintf recorta el resto)
 
     oled.clear();
-    oled.setCursor(0, 0);
-    oled.writeString("CNC Controller");
 
-    snprintf(line, sizeof(line), "X: %9.2f mm", p.x);
-    oled.setCursor(0, 1);
-    oled.writeString(line);
-    snprintf(line, sizeof(line), "Y: %9.2f mm", p.y);
-    oled.setCursor(0, 2);
-    oled.writeString(line);
-    snprintf(line, sizeof(line), "Z: %9.2f mm", p.z);
-    oled.setCursor(0, 3);
-    oled.writeString(line);
-
-    oled.setCursor(0, 4);
-    oled.writeString("----------------");
+    // La pantalla en modo texto tiene solo 4 filas (0..3).
+    const float pos[3] = { p.x, p.y, p.z };
+    for (int i = 0; i < 3; i++) {
+        snprintf(line, sizeof(line), "%c: %9.2f mm", "XYZ"[i], pos[i]);
+        oled.setCursor(0, i);
+        oled.writeString(line);
+    }
 
     GcodeProgress pr = gcode_parser_get_progress();
     float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
                                       : stepper_get_feed_rate();
-    snprintf(line, sizeof(line), "F:%4.0f %d%%", feed, stepper_get_feed_override());
-    oled.setCursor(0, 5);
-    oled.writeString(line);
-
     const char* st = stepper_estop_triggered() ? "ALARM"
                        : pr.paused ? "HOLD"
                        : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
     if (pr.running)
         snprintf(line, sizeof(line), "%s L%d/%d", st, pr.line, pr.total_lines);
     else
-        snprintf(line, sizeof(line), "Estado: %s", st);
-    oled.setCursor(0, 6);
-    oled.writeString(line);
-
-    if (pr.running) {
-        const char* base = strrchr(pr.file, '/');
-        base = base ? base + 1 : pr.file;
-        snprintf(line, sizeof(line), "%.12s ETA:%ds", base, (int)(pr.eta_s + 0.5));
-    } else {
-        snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
-    }
-    oled.setCursor(0, 7);
+        snprintf(line, sizeof(line), "%s F%.0f %d%%", st, feed,
+                 stepper_get_feed_override());
+    oled.setCursor(0, 3);
     oled.writeString(line);
     oled.displayOn();
 }
@@ -232,7 +209,7 @@ static void app_show_startup_screen(void) {
     oled.setCursor(0, 1);
     oled.writeString("Version: " VERSION);
     oled.setCursor(0, 2);
-    oled.writeString("Initializing HW...");
+    oled.writeString("Iniciando HW...");
     oled.displayOn();
 }
 
