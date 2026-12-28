@@ -172,6 +172,7 @@ void St7920Display::init() {
     sendCmd(0x0C); delayUs(100);     // display ON, cursor OFF, blink OFF
     sendCmd(0x01); delayUs(2000);    // clear (>= 1.6 ms)
     sendCmd(0x06); delayUs(100);     // entry mode: inc, no shift
+    sendCmd(0x3F); delayUs(100);     // function set: 8x8 font
 }
 
 void St7920Display::clear() {

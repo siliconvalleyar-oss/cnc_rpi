@@ -114,23 +114,6 @@ $(BINARY): $(OBJS)
 	@echo "Build completado: $(BINARY)"
 	@echo "Versión: $(VERSION) | Arquitectura: $(ARCH)"
 
-# --- Objetivos auxiliares -----------------------------------------------------
-
-# Prueba aislada del OLED (sin motores, limites ni menu).
-OLED_TEST_BIN := $(BIN_DIR)/oled_test
-oled_test: $(SRC_DIR)/oled_test.cpp $(SRC_DIR)/oled_driver.cpp
-	@mkdir -p $(BIN_DIR)
-	$(CC) -I$(INC_DIR) -I$(INC_DIR)/oled -std=c++17 -Wall -Wextra -O2 $^ -lm -o $(OLED_TEST_BIN)
-	@echo "Compilado: $(OLED_TEST_BIN)"
-
-# Pruebas host-side del parser, configuracion y WCS (no usan GPIO real).
-TEST_BIN := $(BIN_DIR)/test_runner
-test:
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(CPPFLAGS) $(CXXFLAGS) tests/test_main.cpp src/gcode.cpp src/config.cpp src/stepper.cpp src/gpio_hal.cpp src/cnc_limits.cpp $(LDFLAGS) $(LIBS) -o $(TEST_BIN)
-	@echo "Ejecutando pruebas: $(TEST_BIN)"
-	./$(TEST_BIN)
-
 # Limpia objetos y binario.
 clean:
 	rm -rf $(BUILD_DIR) $(BINARY) $(TEST_BIN)
