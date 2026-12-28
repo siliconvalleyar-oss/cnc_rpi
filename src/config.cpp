@@ -8,6 +8,22 @@
 // Configuracion en tiempo de ejecucion: cnc.conf (clave = valor).
 // Los valores de config.h son los predeterminados; el archivo los sobreescribe.
 
+void config_axis_mm_range(int axis, double* lo, double* hi) {
+    float travel = axis == 0 ? cnf.x_max_travel
+                            : (axis == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+    int home_dir = axis == 0 ? cnf.x_home_dir
+                             : (axis == 1 ? cnf.y_home_dir : cnf.z_home_dir);
+    if (home_dir > 0) {
+        // Home en MAX: 0 en el home, recorrido negativo hacia MIN.
+        if (lo) *lo = -(double)travel;
+        if (hi) *hi = 0.0;
+    } else {
+        // Home en MIN: 0 en el home, recorrido positivo hacia MAX.
+        if (lo) *lo = 0.0;
+        if (hi) *hi = (double)travel;
+    }
+}
+
 void config_set_defaults(CncConfig* c) {
     if (!c) return;
     memset(c, 0, sizeof(*c));

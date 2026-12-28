@@ -150,7 +150,7 @@ This order is logical because:
 
 2. **No undo on partial failure**: If `limits_home_all()` fails partway (e.g., Z succeeds but X fails), the Z axis may have already moved. The function stops but doesn't physically return axes to previous positions. This is typical for embedded CNC firmware where the machine state must be managed externally.
 
-3. **Z MAX homing sets position to `max_mm`**: After Z homes to MAX, the machine position is set to `cnf.z_max_travel` (250mm by default). `gcode_set_origin_after_home()` then sets `M.g92[2] = 0` and `M.g5x[2] = 0`, so Z stays in machine coordinates: the top limit is `z_max_travel` (250 mm), not zero. This keeps positive Z G-code (e.g. `G0 Z5`) inside the travel range.
+3. **Machine zero at home (GRBL/ncSender convention)**: Homing always sets the axis machine coordinate to 0. With X/Y homing to MIN the range is `0..+max_travel`; with Z homing to MAX the range is `-z_max_travel..0` (Z=0 at the top, -250 mm at the bottom by default). `config_axis_mm_range()` gives this range and is used by soft limits, jog and probing. `gcode_set_origin_after_home()` sets only X/Y work zero at the home corner; the Z work zero is kept in `wcs.conf` (set on the PCB surface, e.g. option 5 or `G10 L20 P1 Z0`). Drill files with `G0 Z5` (retract) and `G1 Z-2` (drill) then work: work Z=0 is the PCB surface, +5 is above it and -2 is 2 mm inside it.
 
 ## CNC Usage Validity
 
@@ -158,7 +158,7 @@ The implementation corresponds to a **standard 3-axis CNC controller** (router/m
 
 - **X-axis**: Minimum limit homing (common for machines where X=0 is the mechanical left side)
 - **Y-axis**: Minimum limit homing (common for machines where Y=0 is the front mechanical side)
-- **Z-axis**: Maximum limit homing (homing raises the Z axis to its top limit, which becomes machine coordinate `z_max_travel`; the work Z zero can be set at the table surface)
+- **Z-axis**: Maximum limit homing (homing raises the Z axis to its top limit, which is machine coordinate 0; the bottom is `-z_max_travel`. The work Z zero is set at the PCB surface)
 
 This configuration is consistent with GRBL and other popular CNC firmwares where:
 - X and Y typically home to MIN (0,0) corner

@@ -172,6 +172,10 @@ typedef struct {
 extern CncConfig cnf;
 
 // Funciones de configuracion (config.cpp)
+// Rango de coordenadas de maquina de un eje (mm), igual que GRBL/grblHAL y
+// ncSender: home_dir < 0 (MIN) -> [0, +max_travel]; home_dir > 0 (MAX) ->
+// [-max_travel, 0]. El cero de maquina siempre queda en el home.
+void config_axis_mm_range(int axis, double* lo, double* hi);
 void config_set_defaults(CncConfig* c);
 bool config_load(const char* path, CncConfig* c);
 bool config_save(const char* path, const CncConfig* c);

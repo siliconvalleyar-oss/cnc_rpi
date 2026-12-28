@@ -252,10 +252,11 @@ bool limits_homming_axis(int axis) {
         return false;
     }
 
-    // Coordenada de maquina: 0 en MIN (coordenadas crecen hacia MAX) o
-    // recorrido completo en MAX (coordenadas crecen hacia MIN).
+    // Coordenada de maquina: 0 en el home (igual que GRBL/grblHAL y ncSender).
+    // Home en MIN -> recorrido 0..+max_mm; home en MAX -> recorrido
+    // -max_mm..0 (p.ej. Z: 0 arriba y -z_max_travel abajo).
     CncPosition p = stepper_get_position();
-    const float coord = toward_min ? 0.0f : max_mm;
+    const float coord = 0.0f;
     switch (axis) {
         case 0: p.x = coord; break;
         case 1: p.y = coord; break;
