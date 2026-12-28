@@ -768,7 +768,7 @@ LineResult exec_words(const Words& w) {
         int L = H(w, 'L') ? (int)lround(V(w, 'L')) : 0;
         int P = H(w, 'P') ? (int)lround(V(w, 'P')) : 0;
         if (L != 2 && L != 20) return fail("G10: solo L2 y L20");
-        if (P < 1 || P > 6) return fail("G10: P debe estar entre 1 y 6 (G54..G59)");
+        if (P < 0 || P > 6) return fail("G10: P debe estar entre 0 y 6 (G54..G59/P0)");
         for (int a = 0; a < 3; a++) {
             char Lc = (char)('X' + a);
             if (!H(w, Lc)) continue;
