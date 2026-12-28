@@ -24,11 +24,45 @@ numero es el GPIO BCM (no el numero de pin fisico).
 | Z | EN | 19 |
 | Z | Final MIN | 16 |
 | Z | Final MAX | 20 |
+
 | Husillo (rele) | salida | 14 |
 | Refrigerante (rele) | salida | 15 |
 | Beep del menu | salida | 0 |
 | OLED SSD1306 | SDA | 2 |
 | OLED SSD1306 | SCL | 3 |
+
+| ENCODER A | gpio  2 |
+| ENCODER B | gpio  3 |
+
+ENTER/selector GPIO1
+
+
+
+SPINDLE_PIN gpio17	Rele/SSR husillo (M3/M4/M5)
+COOLANT_PIN	gpio12	Rele/SSR refrigerante (M7/M8/M9)
+BEEP_PIN	gpio0	Buzzer del menu (activo en alto)
+
+LIMIT_X_MIN	gpio4	X init limit
+LIMIT_X_MAX	gpio27	X end limit
+LIMIT_Y_MIN	gpio23	Y init limit
+LIMIT_Y_MAX	gpio24	Y end limit
+LIMIT_Z_MIN	gpio16	Z init limit
+LIMIT_Z_MAX	gpio20	Z end limit
+
+
+STEP_PIN_X	gpio8	PUL+ X axis
+DIR_PIN_X	gpio25	DIR+ X axis
+EN_PIN_X	gpio22	EN+ X axis (TB6600 activo-bajo)
+STEP_PIN_Y	gpio13	PUL+ Y axis
+DIR_PIN_Y	gpio6	DIR+ Y axis
+EN_PIN_Y	gpio5	EN+ Y axis
+STEP_PIN_Z	gpio21	PUL+ Z axis
+DIR_PIN_Z	gpio26	DIR+ Z axis
+EN_PIN_Z	gpio19	EN+ Z axis
+
+GPIO14 y GPIO15 son TXD/RXD del UART (ttyAMA0/ttyS0
+
+
 
 | Sonda (touch) | entrada | 18 (`probe_pin` en `cnc.conf`, activo bajo con pull-up) |
 
