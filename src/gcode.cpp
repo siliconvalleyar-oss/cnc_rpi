@@ -54,6 +54,10 @@ struct Modal {
 Modal M;
 int g_line = 0;
 bool g_stop = false;
+bool g_z_clamp_warned = false;
+// Margen (mm) por encima del tope de Z que se limita al tope en vez de fallar,
+// para alturas de retraccion positivas (p.ej. G0 Z5) con Z=0 arriba.
+constexpr double Z_CLAMP_MARGIN_MM = 10.0;
 
 // Señales de subprogramas M98/M99 entre el interprete y el ejecutor de archivo.
 bool g_sub_return = false;
@@ -118,21 +122,6 @@ void wcs_save(void) {
     fclose(f);
 }
 
-// Un offset de wcs.conf debe estar dentro del recorrido de maquina del eje.
-// Si no, se ignora (p.ej. un Z=250 guardado con una convencion de Z antigua).
-static bool wcs_offset_valid(const char* name, const double off[3]) {
-    for (int a = 0; a < 3; a++) {
-        double lo, hi;
-        config_axis_mm_range(a, &lo, &hi);
-        if (off[a] < lo - 1e-3 || off[a] > hi + 1e-3) {
-            printf("wcs.conf: %s %c=%.3f fuera del recorrido de maquina (%.0f..%.0f); se ignora\n",
-                   name, "XYZ"[a], off[a], lo, hi);
-            return false;
-        }
-    }
-    return true;
-}
-
 void wcs_load(void) {
     FILE* f = fopen("wcs.conf", "r");
     if (!f) return;
@@ -147,16 +136,12 @@ void wcs_load(void) {
             int p = -1;
             if (sscanf(line, "%*s P%d %lf %lf %lf", &p, &x, &y, &z) != 4) continue;
             if (p < 0 || p >= WCS_G54_1_COUNT) continue;
-            double off[3] = { x, y, z };
-            if (!wcs_offset_valid(name, off)) continue;
             M.g5x[6 + p][0] = x;
             M.g5x[6 + p][1] = y;
             M.g5x[6 + p][2] = z;
             continue;
         }
         if (sscanf(line, "%*s %lf %lf %lf", &x, &y, &z) != 3) continue;
-        double off[3] = { x, y, z };
-        if (!wcs_offset_valid(name, off)) continue;
         int cs = atoi(name + 1);
         if (cs == 30) {
             M.g30[0] = x;
@@ -482,11 +467,22 @@ Res motion_to(const double t_in[3], double feed, bool rapid) {
     double t[3] = { t_in[0], t_in[1], t_in[2] };
     if (cnf.soft_limits) {
         for (int a = 0; a < 3; a++) {
-            double lo, hi;
-            config_axis_mm_range(a, &lo, &hi);
-            if (t[a] < lo - 1e-4 || t[a] > hi + 1e-4) {
+            double min_mm = axis_min_pos(a);
+            double max_mm = axis_max_pos(a);
+            if (a == 2 && t[2] > max_mm + 1e-4 &&
+                t[2] <= max_mm + Z_CLAMP_MARGIN_MM + 1e-4) {
+                if (!g_z_clamp_warned) {
+                    g_z_clamp_warned = true;
+                    printf("Aviso: Z %.3f sobre el tope, limitado a %.3f. "
+                           "Fije origen Z en la superficie (opcion 5) si necesita Z+.\n",
+                           t[2], max_mm);
+                }
+                t[2] = max_mm;
+                continue;
+            }
+            if (t[a] < min_mm - 1e-4 || t[a] > max_mm + 1e-4) {
                 static const char* names[3] = { "X", "Y", "Z" };
-                fail("Limite blando %s: %.3f (rango %.0f..%.0f maq.)%s", names[a], t[a], lo, hi,
+                fail("Limite blando %s: %.3f (rango %.0f..%.0f maq.)%s", names[a], t[a], min_mm, max_mm,
                      (a == 2) ? " - Fije origen Z en la superficie (opcion 5)" : "");
                 return RS_ERR;
             }
@@ -929,11 +925,11 @@ LineResult exec_words(const Words& w) {
         calc_target(w, false, unit, t);
         // La sonda siempre respeta el recorrido maximo de maquina.
         for (int a = 0; a < 3; a++) {
-            double lo, hi;
-            config_axis_mm_range(a, &lo, &hi);
-            if (t[a] < lo - 1e-4 || t[a] > hi + 1e-4) {
+            double min_mm = axis_min_pos(a);
+            double max_mm = axis_max_pos(a);
+            if (t[a] < min_mm - 1e-4 || t[a] > max_mm + 1e-4) {
                 static const char* names[3] = { "X", "Y", "Z" };
-                fail("Sonda: limite de recorrido %s: %.3f (rango %.0f..%.0f maq.)", names[a], t[a], lo, hi);
+                fail("Sonda: limite de recorrido %s: %.3f (rango %.0f..%.0f maq.)", names[a], t[a], min_mm, max_mm);
                 return LR_ERR;
             }
         }
@@ -1306,10 +1302,8 @@ void gcode_parser_init(void) {
     memset(M.g5x, 0, sizeof M.g5x);
     memset(M.g92, 0, sizeof M.g92);
     memset(M.tlo, 0, sizeof M.tlo);
-    // G30 por defecto: home de maquina (coordenada 0 de cada eje).
-    M.g30[0] = 0.0;
-    M.g30[1] = 0.0;
-    M.g30[2] = 0.0;
+    // G30 por defecto: esquina de homing (cero de maquina en los tres ejes).
+    M.g30[0] = M.g30[1] = M.g30[2] = 0.0;
     wcs_load();
     gcode_sync_position();
     g_line = 0;
@@ -1368,13 +1362,12 @@ void gcode_set_origin_here(void) {
 }
 
 void gcode_set_origin_after_home(void) {
-    // Tras el homing se fija el cero de trabajo de X e Y en la esquina de
-    // homing (maquina 0,0). El cero de trabajo de Z NO se toca: se conserva el
-    // guardado en wcs.conf (superficie de la pieza), porque con Z homing a MAX
-    // la maquina es Z=0 arriba y -z_max_travel abajo, y los G-code de
-    // perforado usan Z=0 en la superficie (Z+ retrae, Z- perfora).
+    // Tras el homing se fija el cero de trabajo en la posicion de homing de
+    // X, Y y Z. Con Z homing hacia MAX, Z=0 queda arriba y los G-code con
+    // Z negativo (p.ej. G1 Z-1.5) bajan dentro del recorrido. Si el origen
+    // de trabajo se fija en la superficie con la opcion 5, Z positivo sube.
     gcode_sync_position();
-    for (int a = 0; a < 2; a++) {
+    for (int a = 0; a < 3; a++) {
         M.g92[a] = 0;
         M.g5x[wcs_index()][a] = M.pos[a] - M.tlo[a];
     }
@@ -1464,6 +1457,7 @@ void gcode_request_stop(void) {
 void gcode_soft_reset(void) {
     g_stop_req = false;
     g_stop = false;
+    g_z_clamp_warned = false;
     g_hold_req = false;
     g_paused = false;
     g_running = false;
@@ -1573,6 +1567,7 @@ bool gcode_parser_process_file(const char* filename) {
     M.spindle = 0;
 
     g_stop = false;
+    g_z_clamp_warned = false;
     g_line = 0;
     g_running = true;
     g_paused = false;

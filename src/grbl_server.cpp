@@ -150,7 +150,7 @@ void send_settings(const std::shared_ptr<Conn>& c) {
     char b[128];
     const int fixed[][2] = {
         {0, 10}, {1, 25}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0},
-        {10, 1}, {20, 0}, {21, 0}, {22, 1}, {23, 0},
+        {10, 1}, {20, 0}, {21, 0}, {22, 1},
         {24, 25}, {25, 500}, {26, 250}, {27, 1},
         {30, 1000}, {31, 0}, {32, 0}
     };
@@ -158,6 +158,12 @@ void send_settings(const std::shared_ptr<Conn>& c) {
         snprintf(b, sizeof b, "$%d=%d\r\n", fixed[i][0], fixed[i][1]);
         s += b;
     }
+    // $23: bit activo = el eje hace homing hacia MIN (X=1, Y=2, Z=4).
+    int home_mask = 0;
+    for (int a = 0; a < 3; a++)
+        if (!axis_homes_to_max(a)) home_mask |= 1 << a;
+    snprintf(b, sizeof b, "$23=%d\r\n", home_mask);
+    s += b;
     snprintf(b, sizeof b, "$11=0.010\r\n$12=0.010\r\n$13=%d\r\n",
              g_report_inch.load() ? 1 : 0);
     s += b;

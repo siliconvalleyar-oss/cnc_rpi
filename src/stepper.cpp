@@ -220,10 +220,10 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         if (delta[a] == 0.0f) continue;
 
         target_mm[a] += (double)delta[a];
-        double lo, hi;
-        config_axis_mm_range(a, &lo, &hi);
-        if (target_mm[a] < lo) { target_mm[a] = lo; clamped = true; }
-        if (target_mm[a] > hi) { target_mm[a] = hi; clamped = true; }
+        double min_mm = axis_min_pos(a);
+        double max_mm = axis_max_pos(a);
+        if (target_mm[a] < min_mm) { target_mm[a] = min_mm; clamped = true; }
+        if (target_mm[a] > max_mm) { target_mm[a] = max_mm; clamped = true; }
 
         long target_steps = (long)llround(target_mm[a] * (double)axis_steps_per_mm(a));
         dsteps[a] = target_steps - g_steps[a];
@@ -492,10 +492,10 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
             case 1: target_mm = g_position.y + delta[a]; break;
             default: target_mm = g_position.z + delta[a]; break;
         }
-        double lo, hi;
-        config_axis_mm_range(a, &lo, &hi);
-        if (target_mm < lo) target_mm = (float)lo;
-        if (target_mm > hi) target_mm = (float)hi;
+        float min_mm = axis_min_pos(a);
+        float max_mm = axis_max_pos(a);
+        if (target_mm < min_mm) target_mm = min_mm;
+        if (target_mm > max_mm) target_mm = max_mm;
         long target_steps = lroundf(target_mm * axis_steps_per_mm(a));
         dsteps[a] = target_steps - g_steps[a];
         dir[a] = (dsteps[a] > 0) ? 1 : ((dsteps[a] < 0) ? -1 : 0);
@@ -806,7 +806,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     return hit;
 }
 
-// Movimiento absoluto de un eje (limites de recorrido de maquina del eje).
+// Movimiento absoluto de un eje (limites axis_min_pos..axis_max_pos).
 void stepper_move_x_mm(float mm) {
     stepper_move_linear_mm(mm - g_position.x, 0.0f, 0.0f, g_feed_rate);
 }

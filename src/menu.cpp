@@ -179,7 +179,7 @@ static void action_home_all(void) {
     if (ok && cnf.zero_after_home) gcode_set_origin_after_home();
     sync_parser_to_stepper();
     if (ok)
-        printf("Homing terminado. Origen X0 Y0 fijado en la esquina; el origen Z de trabajo se conserva.\n");
+        printf("Homing terminado. Origen de trabajo XYZ fijado en la posicion actual (Z=0 arriba).\n");
     else
         printf("ERROR: homing incompleto. Revise los finales de carrera y la configuracion.\n");
     app_refresh_display();
@@ -247,11 +247,8 @@ static void action_goto_origin(void) {
     float o[3];
     gcode_get_wco(o);   // posicion de maquina donde esta el cero de trabajo
     for (int a = 0; a < N_AXES_CONFIG; a++) {
-        double lo, hi;
-        config_axis_mm_range(a, &lo, &hi);
-        if (o[a] < lo - 1e-4 || o[a] > hi + 1e-4) {
-            printf("Origen de trabajo fuera de recorrido en %s (%.2f mm, rango %.0f..%.0f).\n",
-                   g_axis_names[a], o[a], lo, hi);
+        if (o[a] < axis_min_pos(a) - 1e-4f || o[a] > axis_max_pos(a) + 1e-4f) {
+            printf("Origen de trabajo fuera de recorrido en %s (%.2f mm).\n", g_axis_names[a], o[a]);
             return;
         }
     }

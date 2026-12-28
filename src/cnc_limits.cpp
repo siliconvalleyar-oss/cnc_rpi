@@ -252,9 +252,7 @@ bool limits_homming_axis(int axis) {
         return false;
     }
 
-    // Coordenada de maquina: 0 en el home (igual que GRBL/grblHAL y ncSender).
-    // Home en MIN -> recorrido 0..+max_mm; home en MAX -> recorrido
-    // -max_mm..0 (p.ej. Z: 0 arriba y -z_max_travel abajo).
+    // Cero de maquina en el extremo de homing (sea MIN o MAX).
     CncPosition p = stepper_get_position();
     const float coord = 0.0f;
     switch (axis) {

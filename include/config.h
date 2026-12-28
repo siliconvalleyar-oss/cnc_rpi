@@ -171,11 +171,20 @@ typedef struct {
 // Runtime configuration (defined in main.cpp, editable from the console menu)
 extern CncConfig cnf;
 
+// === COORDENADAS DE MAQUINA (convencion GRBL) ===
+// El cero de maquina de cada eje esta en su extremo de homing:
+//   home_dir = -1 (MIN): rango 0 .. +recorrido
+//   home_dir = +1 (MAX): rango -recorrido .. 0
+static inline float axis_travel(int a) {
+    return a == 0 ? cnf.x_max_travel : (a == 1 ? cnf.y_max_travel : cnf.z_max_travel);
+}
+static inline bool axis_homes_to_max(int a) {
+    return (a == 0 ? cnf.x_home_dir : (a == 1 ? cnf.y_home_dir : cnf.z_home_dir)) > 0;
+}
+static inline float axis_min_pos(int a) { return axis_homes_to_max(a) ? -axis_travel(a) : 0.0f; }
+static inline float axis_max_pos(int a) { return axis_homes_to_max(a) ? 0.0f : axis_travel(a); }
+
 // Funciones de configuracion (config.cpp)
-// Rango de coordenadas de maquina de un eje (mm), igual que GRBL/grblHAL y
-// ncSender: home_dir < 0 (MIN) -> [0, +max_travel]; home_dir > 0 (MAX) ->
-// [-max_travel, 0]. El cero de maquina siempre queda en el home.
-void config_axis_mm_range(int axis, double* lo, double* hi);
 void config_set_defaults(CncConfig* c);
 bool config_load(const char* path, CncConfig* c);
 bool config_save(const char* path, const CncConfig* c);
