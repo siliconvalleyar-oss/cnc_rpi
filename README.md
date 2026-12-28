@@ -3,6 +3,40 @@
 Firmware para Raspberry Pi (Pi 3/4/5) que controla 3 motores paso a paso TB6600,
 lee finales de carrera, muestra la posición en un OLED SSD1306 y ejecuta G-code.
 
+
+
+
+la placa dice 2004_12861F_.pcb  y tiene un conector para la placa el conector va a EXP1
+
+el conector para el display tiene 16 pines .
+
+
+  exp1-pin1 to VCC +5
+  exp1-pin2 to GND
+  exp1-pin3 to pin 14 display
+  exp1-pin4 to pin 13 display
+  exp1-pin5 to pin 12 display
+  exp1-pin6 to pin 11 display
+  exp1-pin7 to pin 4 display RS
+  exp1-pin8 to pin 6 display EN
+  exp1-pin9 to sw selector
+  exp1-pin10 to beep
+
+
+  exp1-pin1 to s/conexion
+  exp2-pin2 to GND
+  exp2-pin3 to reset sw
+  exp2-pin4 to
+  exp2-pin5 to
+  exp2-pin6 to encoder sw a
+  exp2-pin7 to
+  exp2-pin8 to encoder sw b
+  exp2-pin9 to
+  exp2-pin10 to
+
+
+
+
 ## Características
 
 - **GPIO por `/dev/gpiochip` (uAPI v2)**: sin bcm2835 ni libgpiod. Funciona en Pi 3/4/5.
