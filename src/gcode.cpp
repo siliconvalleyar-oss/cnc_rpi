@@ -84,6 +84,15 @@ volatile bool g_serial_mode = false;
 volatile bool g_hold_req = false;
 volatile bool g_stop_req = false;
 
+// Ultimo palpado (para [PRB:...]).
+double g_prb[3] = { 0.0, 0.0, 0.0 };
+bool g_prb_ok = false;
+volatile bool g_prb_pending = false;
+
+// Pausa/parada pedidas desde el teclado.
+bool g_console_hold = false;
+bool g_console_quit = false;
+
 struct Words {
     bool has[26];
     double v[26];
@@ -172,7 +181,14 @@ void drain_line(void) {
 
 // Espera Enter/'r' para seguir; 'q' cancela. Devuelve false si se cancelo.
 bool wait_user(const char* msg) {
-    if (g_serial_mode) return true;   // ncSender controla la pausa
+    if (g_serial_mode) {              // esperar Resume (~) de ncSender
+        printf("%s (pulse Resume en ncSender)\n", msg);
+        g_hold_req = true;
+        g_paused = true;
+        while (g_hold_req && !g_stop_req) gpio_hal_delay_ms(10);
+        g_paused = false;
+        return !g_stop_req;
+    }
     printf("\n%s\n", msg);
     fflush(stdout);
     drain_line();
@@ -196,7 +212,32 @@ bool wait_user(const char* msg) {
     return ok;
 }
 
-// Revisa la consola sin bloquear: 'p' pausa, 'q' detiene.
+// Lee el teclado sin bloquear: 'p' pausa, 'r'/Enter reanuda, 'q' detiene.
+// Se llama entre lineas y tambien durante cada movimiento.
+void console_poll(void) {
+    if (g_serial_mode) return;
+    int c = read_ctrl_nb();
+    if (c < 0) return;
+    if (c == 'q' || c == 'Q') {
+        g_console_quit = true;
+        stepper_request_stop();
+    } else if ((c == 'p' || c == 'P') && !g_console_hold) {
+        drain_line();
+        g_console_hold = true;
+        g_paused = true;
+        stepper_set_hold(true);
+        printf("\n[PAUSA] Enter/r = reanudar, q = detener.\n");
+        fflush(stdout);
+    } else if (g_console_hold && (c == 'r' || c == 'R' || c == '\n' || c == ' ')) {
+        drain_line();
+        g_console_hold = false;
+        g_paused = false;
+        stepper_set_hold(false);
+        printf("[REANUDAR]\n");
+        fflush(stdout);
+    }
+}
+
 // Devuelve 1 = continuar, -1 = cancelar.
 int console_control_check(void) {
     if (g_serial_mode) {
@@ -209,19 +250,12 @@ int console_control_check(void) {
         }
         return 1;
     }
-    for (;;) {
-        int c = read_ctrl_nb();
-        if (c < 0) return 1;
-        if (c == 'q' || c == 'Q') return -1;
-        if (c == 'p' || c == 'P') {
-            printf("\n[PAUSA] Ejecucion en pausa. Enter/r = reanudar, q = detener.\n");
-            fflush(stdout);
-            drain_line();
-            if (!wait_user("[PAUSA] Esperando...")) return -1;
-            printf("[REANUDAR]\n");
-            fflush(stdout);
-        }
+    console_poll();
+    while (g_console_hold && !g_console_quit && !g_stop) {
+        gpio_hal_delay_ms(20);
+        console_poll();
     }
+    return g_console_quit ? -1 : 1;
 }
 
 LineResult fail(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -693,7 +727,6 @@ Res do_home(const Words& w) {
         }
     }
     gcode_sync_position();
-    stepper_set_enable(false);
     if (!ok) return RS_STOP;
     return RS_OK;
 }
@@ -768,17 +801,18 @@ LineResult exec_words(const Words& w) {
         int L = H(w, 'L') ? (int)lround(V(w, 'L')) : 0;
         int P = H(w, 'P') ? (int)lround(V(w, 'P')) : 0;
         if (L != 2 && L != 20) return fail("G10: solo L2 y L20");
-        if (P < 0 || P > 6) return fail("G10: P debe estar entre 0 y 6 (G54..G59/P0)");
+        if (P < 0 || P > 6) return fail("G10: P debe ser 0 (activo) o 1..6 (G54..G59)");
+        const int idx = P == 0 ? wcs_index() : P - 1;
         for (int a = 0; a < 3; a++) {
             char Lc = (char)('X' + a);
             if (!H(w, Lc)) continue;
             double v = V(w, Lc) * unit;
-            if (L == 2) M.g5x[P - 1][a] = v;
-            else M.g5x[P - 1][a] = M.pos[a] - M.g92[a] - M.tlo[a] - v;
+            if (L == 2) M.g5x[idx][a] = v;
+            else M.g5x[idx][a] = M.pos[a] - M.g92[a] - M.tlo[a] - v;
         }
         wcs_save();
-        printf("G10 L%d P%d (G%d): X=%.3f Y=%.3f Z=%.3f\n", L, P, 53 + P,
-               M.g5x[P - 1][0], M.g5x[P - 1][1], M.g5x[P - 1][2]);
+        printf("G10 L%d P%d: X=%.3f Y=%.3f Z=%.3f\n", L, P,
+               M.g5x[idx][0], M.g5x[idx][1], M.g5x[idx][2]);
         return LR_OK;
     }
 
@@ -937,6 +971,9 @@ LineResult exec_words(const Words& w) {
                                                    (float)(t[2] - M.pos[2]),
                                                    (float)M.feed, expect);
         gcode_sync_position();
+        for (int a = 0; a < 3; a++) g_prb[a] = M.pos[a];
+        g_prb_ok = (pr.status == 1);
+        g_prb_pending = true;
         if (pr.status == -5) return fail("Sonda cancelada");
         if (pr.status == -4) return fail("Sonda: paro de emergencia");
         if (pr.status == -3) return fail("Sonda: no configurada u ocupada (probe_pin = %d)", cnf.probe_pin);
@@ -1447,6 +1484,7 @@ void gcode_set_serial_mode(bool enabled) {
 
 void gcode_request_hold(bool hold) {
     g_hold_req = hold;
+    stepper_set_hold(hold);
 }
 
 void gcode_request_stop(void) {
@@ -1459,6 +1497,7 @@ void gcode_soft_reset(void) {
     g_stop = false;
     g_z_clamp_warned = false;
     g_hold_req = false;
+    stepper_set_hold(false);
     g_paused = false;
     g_running = false;
     g_sub_return = false;
@@ -1471,6 +1510,14 @@ void gcode_soft_reset(void) {
     for (int a = 0; a < 3; a++) M.tlo[a] = 0;
     g_vars.clear();
     gcode_sync_position();
+}
+
+bool gcode_take_probe_result(float pos[3], bool* success) {
+    if (!g_prb_pending) return false;
+    g_prb_pending = false;
+    for (int a = 0; a < 3; a++) pos[a] = (float)g_prb[a];
+    *success = g_prb_ok;
+    return true;
 }
 
 int gcode_get_tool(void) {
@@ -1518,7 +1565,8 @@ void gcode_format_params(char* out, int n) {
     if (len < n)
         len += snprintf(out + len, (size_t)(n - len), "[TLO:%.3f]\r\n", M.tlo[2]);
     if (len < n)
-        snprintf(out + len, (size_t)(n - len), "[PRB:0.000,0.000,0.000:0]\r\n");
+        snprintf(out + len, (size_t)(n - len), "[PRB:%.3f,%.3f,%.3f:%d]\r\n",
+                 g_prb[0], g_prb[1], g_prb[2], g_prb_ok ? 1 : 0);
 }
 
 bool gcode_exec_line(const char* line) {
@@ -1537,7 +1585,6 @@ bool gcode_exec_line(const char* line) {
         fail("M98 solo funciona dentro de un archivo G-code");
         r = LR_ERR;
     }
-    stepper_set_enable(false);
     return r != LR_ERR;
 }
 
@@ -1577,13 +1624,25 @@ bool gcode_parser_process_file(const char* filename) {
     g_start_ns = gpio_hal_time_ns();
     snprintf(g_file_name, sizeof g_file_name, "%s", filename);
 
+    g_console_hold = g_console_quit = false;
+    stepper_set_poll_hook(console_poll);
     LineResult r = exec_range(fr, 0, total_lines, 0);
+    stepper_set_poll_hook(NULL);
+    if (g_console_hold) stepper_set_hold(false);
+    if (g_console_quit) {
+        stepper_clear_stop_request();
+        r = LR_STOP;
+    }
+    g_console_hold = g_console_quit = false;
     bool completed = (r == LR_OK || r == LR_END);
     bool stopped = (r == LR_STOP);
     bool had_error = (r == LR_ERR);
     if (!completed && !stopped && !had_error) completed = true;
 
-    gcode_parser_shutdown();
+    spindle_apply(false);
+    coolant_apply(false);
+    M.spindle = 0;
+    M.coolant = false;
     gcode_sync_position();
     g_running = false;
     g_paused = false;

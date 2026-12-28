@@ -77,6 +77,8 @@ void gcode_set_serial_mode(bool enabled);
 void gcode_request_hold(bool hold);
 void gcode_request_stop(void);
 void gcode_soft_reset(void);
+// Resultado del ultimo G38.x (mm). Devuelve true una sola vez por palpado.
+bool gcode_take_probe_result(float pos[3], bool* success);
 // Formatea modos modales: "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]"
 void gcode_format_gc(char* out, int n);
 // Formatea parametros $#: lineas [G54:...]...[PRB:...] con \r\n

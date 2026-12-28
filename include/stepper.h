@@ -129,6 +129,10 @@ bool stepper_estop_triggered(void);
 void stepper_request_stop(void);
 void stepper_clear_stop_request(void);
 bool stepper_stop_requested(void);
+// Pausa (feed hold): frena con rampa, espera y vuelve a acelerar.
+void stepper_set_hold(bool hold);
+// Funcion llamada periodicamente durante un movimiento (teclado). NULL = ninguna.
+void stepper_set_poll_hook(void (*hook)(void));
 // Simulacion para pruebas sin hardware.
 void stepper_estop_sim_set(bool triggered);
 void stepper_set_feed_override(int percent);

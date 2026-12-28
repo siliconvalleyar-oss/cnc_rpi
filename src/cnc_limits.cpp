@@ -318,7 +318,6 @@ bool limits_home_all(void) {
     }
 
     gcode_sync_position();
-    stepper_set_enable(false);   // liberar drivers al terminar el homing
     printf(ok ? "All axes homed\n" : "Homing con errores\n");
     return ok;
 }
