@@ -30,9 +30,9 @@
 // Spindle and coolant outputs default pins (level configurable in cnc.conf)
 // No usar GPIO14 (TXD) ni GPIO15 (RXD): son el UART ttyAMA0 de ncSender.
 // GPIO17 liberado para usar GPIO18 como husillo
-// GPIO12 liberado para usar GPIO7 como refrigerante
+// GPIO12 liberado para usar GPIO7 como CS LCD (ST7920)
 #define SPINDLE_PIN   18  // GPIO18 (pin 12) - Rele/SSR del husillo (M3/M4/M5)
-#define COOLANT_PIN   7   // GPIO7 (pin 26) - Rele/SSR del refrigerante (M7/M8/M9)
+#define COOLANT_PIN   17  // GPIO17 (pin 13) - Rele/SSR del refrigerante (M7/M8/M9)
 
 // Beep/buzzer de avisos del menu (activo en alto por defecto)
 #define BEEP_PIN      0   // GPIO0 - Buzzer del menu
