@@ -20,8 +20,8 @@ public:
 
     // Modo texto: 16 columnas x 4 filas (no los 128x64 pixeles).
     int getWidth()  const override { return 16; }
-    int getHeight() const override { return 4; }
-    int getCellWidth() const override { return 2; }
+    int getHeight() const override { return 2; }
+    int getCellWidth() const override { return 1; }
     std::string getModel() const override { return "ST7920-128x64"; }
 
     void init()       override;
