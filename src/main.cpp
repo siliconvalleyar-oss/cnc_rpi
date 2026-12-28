@@ -193,6 +193,7 @@ static void app_display_thread_start(void) {
 }
 
 static void app_display_thread_stop(void) {
+    oled.clear();
     g_display_running = false;
     if (g_display_started) {
         pthread_join(g_display_thread, NULL);
@@ -345,6 +346,7 @@ int main(int argc, char* argv[]) {
     // Cleanup on exit (una sola vez)
     printf("Cleaning up...\n");
     grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
+    oled.clear();
     app_display_thread_stop();   // Detener refresco del ST7920
     gcode_parser_shutdown();     // Spindle and coolant off
     stepper_cleanup();           // Disable steppers and release outputs
