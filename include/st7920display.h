@@ -18,17 +18,14 @@ public:
                   unsigned data = DEFAULT_DATA_PIO);
     ~St7920Display() override;
 
-    // Modo texto: 16 columnas x 4 filas (no los 128x64 pixeles).
-    int getWidth()  const override { return 16; }
-    int getHeight() const override { return 4; }
-    int getCellWidth() const override { return 2; }
+    // Modo grafico con fuente 5x7 propia: 21 columnas x 8 filas.
+    int getWidth()  const override { return 21; }
+    int getHeight() const override { return 8; }
+    int getCellWidth() const override { return 1; }
     std::string getModel() const override { return "ST7920-128x64"; }
 
     void init()       override;
     void clear()      override;
-    // Limpia la capa de texto (DDRAM) y toda la capa grafica (GDRAM 128x64).
-    // Deja el display en modo texto. Es lento (~0.5 s): usar solo al arrancar y salir.
-    void clearFull();
     void setCursor(uint8_t col, uint8_t row) override;
     void writeChar(char c) override;
     void writeString(const std::string& str) override;
@@ -36,6 +33,13 @@ public:
     void backlightOff() override;
     void displayOn()    override;
     void displayOff()   override;
+
+    // Envia al display el contenido del buffer (solo las zonas cambiadas).
+    void flush();
+
+    // Limpieza rapida: apaga la capa grafica y limpia la capa de texto.
+    // Deja la pantalla en blanco sin escribir 1024 bytes en GDRAM (~2 ms).
+    void blank();
 
 private:
     int gpioFd_ = -1;
@@ -51,22 +55,37 @@ private:
     // T_HALF en µs. 5 µs => SCLK ~66 kHz efectivo (mismo valor que st7920.py)
     static constexpr uint32_t T_HALF_US = 5;
 
+    // Buffer de pantalla 128x64: 64 filas x 16 bytes (bit 7 = pixel izquierdo).
+    static constexpr int FB_BYTES = 1024;
+    uint8_t fb_[FB_BYTES];
+    uint8_t shadow_[FB_BYTES];   // ultima imagen enviada al display
+    bool graphics_mode_ = false;
+    bool first_flush_   = true;
+    bool display_on_    = true;
+    uint8_t cursor_col_ = 0;
+    uint8_t cursor_row_ = 0;
+
     bool initGpio(const char* chip, unsigned cs, unsigned clk, unsigned data);
 
     // Cambia UN solo pin. 'index' es el indice dentro del request (0=CS, 1=CLK, 2=DATA),
-    // NO el numero de GPIO (8, 10, 11). Requiere que initGpio haya pedido los offsets
-    // en el orden exacto CS, CLK, DATA (que es lo que hace).
+    // NO el numero de GPIO (8, 10, 11).
     void setPin(unsigned index, bool value);
+    // Cambia CLK y DATA en una sola llamada (menos ioctl = mas rapido).
+    void setClkData(bool clk, bool data);
 
     void setCs(bool state);    // aplica polaridad cs_active_low_
     void setClk(bool state);
     void setData(bool state);
 
-    void sendByteMSBfirst(uint8_t b);
+    void sendByte(uint8_t b);
     void sendFrame(uint8_t sync, uint8_t payload);
     void sendCmd(uint8_t payload);
     void sendData(uint8_t payload);
+    void sendDataStream(const uint8_t* data, int len);
     void delayUs(uint32_t us);
+
+    void drawPixel(int x, int y);
+    void drawCharAt(int x, int y, char c);
 };
 
-#endif // ST7920DISPLAY_HPP
+#endif // ST7920DISPLAY_H

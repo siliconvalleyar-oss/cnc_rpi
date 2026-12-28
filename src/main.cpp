@@ -92,12 +92,12 @@ static void app_init_hardware(void) {
     oled.init();
     g_display_available = true;
     printf("ST7920 display initialized\n");
-    oled.clearFull();   // limpia DDRAM y GDRAM (128x64) al arrancar
+    oled.clear();       // limpia el buffer local (init ya dejo la pantalla en blanco)
     oled.setCursor(0, 0);
     oled.writeString("CNC Controller");
     oled.setCursor(0, 1);
     oled.writeString("Initializing...");
-    oled.displayOn();
+    oled.flush();
     oled.backlightOn();
     gpio_hal_delay_ms(1000);
 
@@ -162,7 +162,7 @@ static void app_refresh_display_unlocked(void) {
                  stepper_get_feed_override());
     oled.setCursor(0, 3);
     oled.writeString(line);
-    oled.displayOn();
+    oled.flush();
 }
 
 void app_refresh_display(void) {
@@ -201,7 +201,7 @@ static void app_display_thread_stop(void) {
     // Limpiar despues de parar el hilo para que no queden residuos.
     if (g_display_available) {
         pthread_mutex_lock(&g_oled_mutex);
-        oled.clearFull();
+        oled.blank();   // limpieza rapida: pantalla en blanco
         pthread_mutex_unlock(&g_oled_mutex);
     }
 }
@@ -216,7 +216,7 @@ static void app_show_startup_screen(void) {
     oled.writeString("Version: " VERSION);
     oled.setCursor(0, 2);
     oled.writeString("Iniciando HW...");
-    oled.displayOn();
+    oled.flush();
 }
 
 // Handle auto-homing at startup
@@ -234,6 +234,7 @@ static void app_auto_home_start(void) {
         oled.clear();
         oled.setCursor(0, 0);
         oled.writeString("Auto-homing...");
+        oled.flush();
         pthread_mutex_unlock(&g_oled_mutex);
     }
 
