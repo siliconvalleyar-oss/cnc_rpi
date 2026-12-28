@@ -7,65 +7,28 @@
 Esta es la configuracion vigente en `include/config.h`. Salvo la OLED, el
 numero es el GPIO BCM (no el numero de pin fisico).
 
-|GPIO0   Beep/Buzzer                  Asignado
-GPIO1   Encoder selector/Enter       Asignado
-GPIO2   Encoder Canal A              Asignado
-GPIO3   Encoder Canal B              Asignado
-GPIO4   Limite X min                 Asignado
-GPIO5   EN Y axis                     Asignado
-GPIO6   DIR Y axis                    Asignado
-GPIO7   Refrigerante         
-GPIO8   PUL X axis                    Asignado
-GPIO9   ST7920 CS                     Asignado
-GPIO10  ST7920 DATA                   Asignado
-GPIO11  ST7920 CLK                    Asignado
-GPIO12   husillo Rele
-GPIO13  PUL Y axis                    Asignado
-GPIO14  UART TXD                      Especial (solo si serial deshabilitado)
-GPIO15  UART RXD                      Especial (solo si serial deshabilitado)
-GPIO16  Limite Z min                  Asignado
-GPIO17  Sonda touch                   Asignado (husillo movido a GPIO18)
-GPIO18  Refrigerante
-GPIO19  EN Z axis                     Asignado
-GPIO20  Limite Z max                  Asignado
-GPIO21  PUL Z axis                    Asignado
-GPIO22  EN X axis                     Asignado
-GPIO23  Limite Y min                  Asignado
-GPIO24  Limite Y max                  Asignado
-GPIO25  DIR X axis                    Asignado
-GPIO26  DIR Z axis                    Asignado
-GPIO27  Limite X max                  Asignado
-
-0,Beep/Buzzer
-1,Encoder selector/Enter
-2,Encoder Canal A
-3,Encoder Canal B
-4,Limite X min
-5,EN Y axis
-6,DIR Y axis
-7,Refrigerante (NEW)
-8,PUL X axis
-9,ST7920 CS
-10,ST7920 DATA
-11,ST7920 CLK
-12,Husillo (SPINDLE)
-13,PUL Y axis
-14,UART TXD,Especial (solo si serial deshabilitado)
-15,UART RXD,Especial (solo si serial deshabilitado)
-16,Limite Z min
-17,Sonda touch  
-18,Refrigerante
-19,EN Z axis
-20,Limite Z max
-21,PUL Z axis
-22,EN X axis
-23,Limite Y min
-24,Limite Y max
-25,DIR X axis
-26,DIR Z axis
-27,Limite X max
-
-
+| Eje / funcion | Senal | GPIO |
+|---------------|-------|------|
+| X | STEP (PUL) | 8 |
+| X | DIR | 25 |
+| X | EN | 22 |
+| X | Final MIN | 4 |
+| X | Final MAX | 27 |
+| Y | STEP (PUL) | 13 |
+| Y | DIR | 6 |
+| Y | EN | 5 |
+| Y | Final MIN | 23 |
+| Y | Final MAX | 24 |
+| Z | STEP (PUL) | 21 |
+| Z | DIR | 26 |
+| Z | EN | 19 |
+| Z | Final MIN | 16 |
+| Z | Final MAX | 20 |
+| Husillo (rele) | salida | 14 |
+| Refrigerante (rele) | salida | 15 |
+| Beep del menu | salida | 0 |
+| OLED SSD1306 | SDA | 2 |
+| OLED SSD1306 | SCL | 3 |
 
 | Sonda (touch) | entrada | 18 (`probe_pin` en `cnc.conf`, activo bajo con pull-up) |
 

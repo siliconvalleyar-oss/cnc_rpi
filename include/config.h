@@ -29,10 +29,8 @@
 
 // Spindle and coolant outputs default pins (level configurable in cnc.conf)
 // No usar GPIO14 (TXD) ni GPIO15 (RXD): son el UART ttyAMA0 de ncSender.
-// GPIO17 liberado para usar GPIO18 como husillo
-// GPIO12 liberado para usar GPIO7 como CS LCD (ST7920)
-#define SPINDLE_PIN   18  // GPIO18 (pin 12) - Rele/SSR del husillo (M3/M4/M5)
-#define COOLANT_PIN   17  // GPIO17 (pin 13) - Rele/SSR del refrigerante (M7/M8/M9)
+#define SPINDLE_PIN   17  // GPIO17 (pin 11) - Rele/SSR del husillo (M3/M4/M5)
+#define COOLANT_PIN   12  // GPIO12 (pin 32) - Rele/SSR del refrigerante (M7/M8/M9)
 
 // Beep/buzzer de avisos del menu (activo en alto por defecto)
 #define BEEP_PIN      0   // GPIO0 - Buzzer del menu
@@ -74,10 +72,9 @@
 #define GCODE_EXTENSIONS ".txt,.nc,.gcode,.ngc,.tap"
 
 // === DISPLAY SETTINGS ===
-// I2C OLED desactivado (SSD1306). Usar GPIO2 y GPIO3 para encoder.
-// #define OLED_WIDTH  128
-// #define OLED_HEIGHT 64
-// #define OLED_I2C_ADDR 0x3C
+#define OLED_WIDTH  128
+#define OLED_HEIGHT 64
+#define OLED_I2C_ADDR 0x3C
 
 // === MENU CONFIGURATION ===
 #define MENU_SHOW_STATUS       true
