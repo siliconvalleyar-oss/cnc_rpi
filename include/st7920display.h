@@ -81,7 +81,6 @@ private:
     void sendFrame(uint8_t sync, uint8_t payload);
     void sendCmd(uint8_t payload);
     void sendData(uint8_t payload);
-    void sendDataStream(const uint8_t* data, int len);
     void delayUs(uint32_t us);
 
     void drawPixel(int x, int y);

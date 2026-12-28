@@ -261,21 +261,6 @@ void St7920Display::sendFrame(uint8_t sync, uint8_t payload) {
 void St7920Display::sendCmd(uint8_t payload)  { sendFrame(0xF8, payload); }
 void St7920Display::sendData(uint8_t payload) { sendFrame(0xFA, payload); }
 
-// Varios bytes de datos seguidos con CS activo (rapido para GDRAM).
-void St7920Display::sendDataStream(const uint8_t* data, int len) {
-    setCs(true);
-    delayUs(T_HALF_US);
-    for (int i = 0; i < len; ++i) {
-        uint8_t p = data[i];
-        sendByte(0xFA);
-        sendByte(p & 0xF0);
-        sendByte((p << 4) & 0xF0);
-    }
-    delayUs(T_HALF_US);
-    setCs(false);
-    delayUs(80);
-}
-
 // ---------------------------------------------------------------------------
 // API de alto nivel
 // ---------------------------------------------------------------------------
@@ -375,10 +360,8 @@ void St7920Display::flush() {
         for (int y = 0; y < 32; ++y) {
             sendCmd(0x80 | y);          // direccion vertical
             sendCmd(0x80);              // direccion horizontal = 0
-            uint8_t row[32];
-            std::memcpy(row, &fb_[y * 16], 16);            // fila y
-            std::memcpy(row + 16, &fb_[(y + 32) * 16], 16); // fila y+32
-            sendDataStream(row, 32);
+            for (int i = 0; i < 16; ++i) sendData(fb_[y * 16 + i]);
+            for (int i = 0; i < 16; ++i) sendData(fb_[(y + 32) * 16 + i]);
         }
         std::memcpy(shadow_, fb_, sizeof(fb_));
         first_flush_ = false;
@@ -396,10 +379,10 @@ void St7920Display::flush() {
             uint8_t hx = (uint8_t)(h | (row >= 32 ? 8 : 0));
             sendCmd(0x80 | y);
             sendCmd(0x80 | hx);
-            uint8_t two[2] = { fb_[off], fb_[off + 1] };
-            sendDataStream(two, 2);
-            shadow_[off]     = two[0];
-            shadow_[off + 1] = two[1];
+            sendData(fb_[off]);
+            sendData(fb_[off + 1]);
+            shadow_[off]     = fb_[off];
+            shadow_[off + 1] = fb_[off + 1];
         }
     }
 }
