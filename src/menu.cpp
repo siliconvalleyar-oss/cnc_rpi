@@ -2,7 +2,7 @@
 #include "config.h"
 #include "beep.h"
 #include "serial_comm.h"
-#include "st7920display.hpp"
+#include "st7920display.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

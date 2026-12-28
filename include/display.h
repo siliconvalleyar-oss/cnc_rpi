@@ -1,5 +1,5 @@
-#ifndef DISPLAY_HPP
-#define DISPLAY_HPP
+#ifndef DISPLAY_H
+#define DISPLAY_H
 
 #include <cstdint>
 #include <string>
@@ -23,4 +23,4 @@ public:
     virtual int getCellWidth() const { return 1; }
 };
 
-#endif // DISPLAY_HPP
+#endif // DISPLAY_H

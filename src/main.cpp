@@ -17,7 +17,7 @@
 #include "config.h"
 #include "stepper.h"
 #include "cnc_limits.h"
-#include "st7920display.hpp"
+#include "st7920display.h"
 #include "beep.h"
 #include "gcode.h"
 #include "menu.h"

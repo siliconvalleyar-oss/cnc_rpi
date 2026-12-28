@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "st7920display.hpp"
+#include "st7920display.h"
 #include "stepper.h"
 #include "cnc_limits.h"
 #include "gcode.h"
