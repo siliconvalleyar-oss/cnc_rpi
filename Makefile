@@ -8,18 +8,19 @@
 #                          (aarch64 → ARM32 arm-linux-gnueabihf)
 #   make crossover32    -> compilación cruzada ARM 32-bit (arm-linux-gnueabihf)
 #   make crossover64    -> compilación cruzada ARM 64-bit (aarch64-linux-gnu)
+#   make bbc            -> compilación cruzada para BeagleBone Black (ARM32)
 #   make test           -> pruebas host-side (sin hardware, sin GPIO real)
 #   make run            -> ejecuta el binario con sudo (requiere acceso al HW)
 #                          (usa la app con --version: make run ARGS="--version")
 #   make clean          -> elimina objetos y binario
 #   make distclean      -> elimina objetos, binario y sysroot cruzado
 #   make ARCH=cross CROSS_TRIPLE=aarch64-linux-gnu  -> cruce explícito
+#   make ARCH=bbc CROSS_TRIPLE=arm-linux-gnueabihf  -> cruce para BBB (explicito)
 #
 # Nota sobre compilación cruzada:
 #   Para compilar en cruz se necesita la librería bcm2835 para la arquitectura
-#   de destino, que se obtiene ejecutando:
-#       scripts/fetch_sysroot.sh [aarch64-linux-gnu | arm-linux-gnueabihf]
-#   (trae libbcm2835.a y bcm2835.h desde la Raspberry Pi a sysroot/<triple>/)
+#   de destino, o las headers/sysroot de BeagleBone Black.
+#   Scripts disponibles en scripts/ directory.
 # =============================================================================
 
 # --- Versión (leída del archivo VERSION) ------------------------------------
@@ -34,16 +35,17 @@ SYSROOT_DIR := sysroot
 TARGET    := App
 BINARY    := $(BIN_DIR)/$(TARGET)
 
-# --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(filter-out $(SRC_DIR)/oled_driver.cpp,$(shell find $(SRC_DIR) -name '*.cpp')))
-# Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
-OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
-
 # --- Arquitección: native o cross --------------------------------------------
 ARCH ?= native
 
-# Triple del compilador cruzado (ARM64 para Raspberry Pi de 64 bits por defecto)
+# Triple del compilador cruzado
+# ARM64 para Raspberry Pi de 64 bits por defecto
+# ARM32 arm-linux-gnueabihf para BeagleBone Black por defecto
 CROSS_TRIPLE ?= aarch64-linux-gnu
+
+# --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
+SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(filter-out $(SRC_DIR)/oled_driver.cpp,$(shell find $(SRC_DIR) -name '*.cpp')))
+OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
 
 # --- Selección de compilador y flags según arquitectura ----------------------
 ifeq ($(ARCH),cross)
@@ -56,10 +58,26 @@ ifeq ($(ARCH),cross)
   SYSROOT_LIB   := $(SYSROOT)/usr/lib/$(CROSS_TRIPLE)
   CPPFLAGS += -I$(SYSROOT_INC) $(SYSROOT_FLAGS)
   LDFLAGS  += -L$(SYSROOT_LIB) $(SYSROOT_FLAGS)
+  # Marcar que es compilacion cruzada para flags posteriores
+  IS_CROSS := 1
+else ifeq ($(ARCH),bbc)
+  # Compilación cruzada para BeagleBone Black (ARM32 hardfloat)
+  CROSS_TRIPLE ?= arm-linux-gnueabihf
+  CC  := $(CROSS_TRIPLE)-g++
+  # Sysroot para BeagleBone Black (headers y libs del sistema objetivo)
+  # Se obtiene ejecutando: scripts/fetch_sysroot.sh arm-linux-gnueabihf
+  SYSROOT   := $(SYSROOT_DIR)/$(CROSS_TRIPLE)
+  SYSROOT_FLAGS := --sysroot=$(abspath $(SYSROOT))
+  SYSROOT_INC   := $(SYSROOT)/usr/include
+  SYSROOT_LIB   := $(SYSROOT)/usr/lib/$(CROSS_TRIPLE)
+  CPPFLAGS += -I$(SYSROOT_INC) $(SYSROOT_FLAGS)
+  LDFLAGS  += -L$(SYSROOT_LIB) $(SYSROOT_FLAGS)
+  IS_CROSS := 1
 else
   # Compilación nativa: el compilador del sistema.
   # (En una Raspberry Pi nativa usa g++ y libbcm2835 instalada en el sistema.)
   CC := g++
+  IS_CROSS := 0
 endif
 
 # --- Flags comunes ------------------------------------------------------------
@@ -79,8 +97,8 @@ HOST_ARCH := $(shell uname -m)
 
 # Mapeo de arquitectura local → triple del compilador cruzado:
 #   x86_64 / i686  → compila para ARM64 (RPi moderna de 64 bits)
-#   aarch64        → compila para ARM32 (compatibilidad con RPi viejas)
-#   armv7l / armhf → compila para ARM64 (cross de 32→64 bits)
+#   aarch64        → compila para ARM32 (compatibilidad con RPi viejas o BBB)
+#   armv7l / armhf → cruzar a 64 bits (cross de 32→64 bits)
 #   Otros          → no soportado
 ifeq ($(filter x86_64 i686,$(HOST_ARCH)),)
   # Estamos en ARM (32 o 64): cruzamos al otro tamaño.
@@ -91,18 +109,20 @@ ifeq ($(filter x86_64 i686,$(HOST_ARCH)),)
     CROSS_DETECT := aarch64-linux-gnu
   endif
 else
-  # Estamos en x86: cruzamos a ARM64 (el más común para RPi moderna).
+  # Estamos en x86: cruzamos a ARM64 (el más común para RPi moderna) o BBB.
+  # Por defecto hacia ARM64, pero se puede overwride con ARCH=bbc
   CROSS_DETECT := aarch64-linux-gnu
 endif
 
 # --- Objetivos por defecto ---------------------------------------------------
-.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test test
+.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 bbc run runnosudo info oled_test test
 
 all: $(BINARY)
 
 # Crea los directorios de objetos antes de compilar (con mkdir -p dentro de la
 # receta para ser robusto incluso con builds en paralelo).
 # Regla de compilación: genera cada objeto desde su fuente manteniendo la ruta.
+# Usa los flags IS_CROSS para aplicar los flags de sysroot correctamente.
 $(BUILD_DIR)/$(SRC_DIR)/%.o: $(SRC_DIR)/%.cpp
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
@@ -150,7 +170,7 @@ sysroot: fetch
 
 # Compilación cruzada detectando arquitectura automáticamente.
 # En x86_64 → compila para ARM64 (aarch64-linux-gnu).
-# En aarch64 → compila para ARM32 (arm-linux-gnueabihf).
+# En aarch64 → compila para ARM32 (arm-linux-gnueabihf, también para BBB).
 crossover:
 	$(MAKE) ARCH=cross CROSS_TRIPLE=$(CROSS_DETECT) all
 
@@ -161,6 +181,16 @@ crossover32:
 # Compilación cruzada para ARM 64-bit (aarch64).
 crossover64:
 	$(MAKE) ARCH=cross CROSS_TRIPLE=aarch64-linux-gnu all
+
+# --- NEW: Compilación cruzada para BeagleBone Black ---
+# Cruza a ARM32 hardfloat para AM335x (BeagleBone Black).
+# Requiere sysroot con headers de BBB.
+bbc:
+	$(MAKE) ARCH=bbc CROSS_TRIPLE=arm-linux-gnueabihf all
+
+# Compilación cruzada para BBB explícita.
+crossover_bbc:
+	$(MAKE) ARCH=bbc CROSS_TRIPLE=arm-linux-gnueabihf all
 
 # Copia del binario a la Raspberry Pi mediante scp (requiere sshpass y $SSHPASS).
 deploy:
@@ -188,6 +218,7 @@ info:
 	@echo "ARCH=$(ARCH)"
 	@echo "CC=$(CC)"
 	@echo "Objetos: $(OBJS)"
+	@echo "GPIO_PLATFORM=$(GPIO_PLATFORM)"
 
 # --- Inclusión de dependencias generadas (para rebuild incremental) ----------
 -include $(OBJS:.o=.d)

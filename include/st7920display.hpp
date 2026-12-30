@@ -5,10 +5,25 @@
 #include <cstdint>
 #include <string>
 
-static constexpr const char* DEFAULT_CHIP = "/dev/gpiochip0";
-static constexpr unsigned DEFAULT_CS_PIO   = 9;   // GPIO 9  -> LCD pin 4 (RS/CS)
-static constexpr unsigned DEFAULT_CLK_PIO  = 11;  // GPIO 11 -> LCD pin 6 (EN/SCLK)
-static constexpr unsigned DEFAULT_DATA_PIO = 10;  // GPIO 10 -> LCD pin 5 (RW/SID)
+// Platform-aware default GPIO pins for ST7920 display
+// CS/RS, CLK/SCLK, DATA/SID
+// Defaults are for Raspberry Pi; override for BeagleBone Black via defines
+
+#if defined(GPIO_PLATFORM) && GPIO_PLATFORM == GPIO_PLATFORM_BBC
+    // === BeagleBone Black default pins (GPIO offsets) ===
+    // ST7920 typically used in expansion header or cape.
+    // Default BBB pin mapping (may be overridden in cnc.conf):
+    static constexpr const char* DEFAULT_CHIP = "/dev/gpiochip0";
+    static constexpr unsigned DEFAULT_CS_PIO   = 8;   // GPIO8  -> LCD pin 4 (RS/CS)
+    static constexpr unsigned DEFAULT_CLK_PIO  = 13;  // GPIO13 -> LCD pin 6 (EN/SCLK)
+    static constexpr unsigned DEFAULT_DATA_PIO = 11;  // GPIO11 -> LCD pin 5 (RW/SID)
+#else
+    // === Raspberry Pi default pins ===
+    static constexpr const char* DEFAULT_CHIP = "/dev/gpiochip0";
+    static constexpr unsigned DEFAULT_CS_PIO   = 9;   // GPIO 9  -> LCD pin 4 (RS/CS)
+    static constexpr unsigned DEFAULT_CLK_PIO  = 11;  // GPIO 11 -> LCD pin 6 (EN/SCLK)
+    static constexpr unsigned DEFAULT_DATA_PIO = 10;  // GPIO 10 -> LCD pin 5 (RW/SID)
+#endif
 
 class St7920Display : public Display {
 public:
@@ -48,7 +63,7 @@ private:
     unsigned data_line_ = DEFAULT_DATA_PIO;
     const char* chip_name_ = DEFAULT_CHIP;
 
-    // false = CS activo HIGH (default, es lo que funcionó en st7920.py)
+    // false = CS activo HIGH (default, es lo que funciono en st7920.py)
     // true  = CS activo LOW  (alternativa si no se ve nada)
     bool cs_active_low_ = false;
 
