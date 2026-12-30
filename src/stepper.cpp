@@ -292,10 +292,15 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     for (int a = 0; a < 3; a++) {
         if (dir[a] == 0) continue;
         bool min_t = false, max_t = false;
-        if (limits_axis_triggered(a, &min_t, &max_t)) {
+        limits_axis_triggered(a, &min_t, &max_t);
+        // Solo bloquea el final hacia el que se avanza; el final que se deja
+        // atras puede seguir activo mientras el eje se separa (igual que el
+        // homing). Asi un eje posado en su final puede salir en sentido libre.
+        bool toward_active = (dir[a] > 0) ? max_t : min_t;
+        if (toward_active) {
             static const char* names[3] = { "X", "Y", "Z" };
             printf("*** FIN DE CARRERA %c%s activo: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
-                   names[a][0], max_t ? "+" : "-",
+                   names[a][0], dir[a] > 0 ? "+" : "-",
                    g_position.x, g_position.y, g_position.z);
             return false;
         }
@@ -376,10 +381,12 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         for (int a = 0; a < 3; a++) {
             if (dir[a] == 0) continue;
             bool min_t = false, max_t = false;
-            if (limits_axis_triggered(a, &min_t, &max_t)) {
+            limits_axis_triggered(a, &min_t, &max_t);
+            bool toward_active = (dir[a] > 0) ? max_t : min_t;
+            if (toward_active) {
                 limit_hit = true;
                 limit_axis = a;
-                limit_side = max_t ? 1 : -1;
+                limit_side = dir[a] > 0 ? 1 : -1;
                 break;
             }
         }

@@ -151,7 +151,7 @@ void send_settings(const std::shared_ptr<Conn>& c) {
     std::string s;
     char b[128];
     const int fixed[][2] = {
-        {0, 10}, {1, 25}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0},
+        {0, 10}, {1, 25}, {2, 0}, {4, 0}, {5, 0}, {6, 0},
         {10, 1}, {20, 0}, {21, 0}, {22, 1},
         {24, 25}, {25, 500}, {26, 250}, {27, 1},
         {30, 1000}, {31, 0}, {32, 0}
@@ -160,6 +160,14 @@ void send_settings(const std::shared_ptr<Conn>& c) {
         snprintf(b, sizeof b, "$%d=%d\r\n", fixed[i][0], fixed[i][1]);
         s += b;
     }
+    // $3: mascara de inversion de sentido (X=1, Y=2, Z=4).
+    int dir_mask = 0;
+    for (int a = 0; a < 3; a++) {
+        bool inv = (a == 0) ? cnf.x_invert_dir : (a == 1 ? cnf.y_invert_dir : cnf.z_invert_dir);
+        if (inv) dir_mask |= 1 << a;
+    }
+    snprintf(b, sizeof b, "$3=%d\r\n", dir_mask);
+    s += b;
     // $23: bit activo = el eje hace homing hacia MIN (X=1, Y=2, Z=4).
     int home_mask = 0;
     for (int a = 0; a < 3; a++)
@@ -260,22 +268,32 @@ void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
 }
 
 void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
-    int axis = -1;
+    int mask = 7;   // X=1, Y=2, Z=4
     if (line.find('=') != std::string::npos) {
-        char a = 0;
+        mask = 0;
         for (size_t i = line.find('=') + 1; i < line.size(); i++) {
             char ch = (char)toupper((unsigned char)line[i]);
-            if (ch == 'X' || ch == 'Y' || ch == 'Z') { a = ch; break; }
+            if (ch == 'X') mask |= 1;
+            else if (ch == 'Y') mask |= 2;
+            else if (ch == 'Z') mask |= 4;
         }
-        if (a == 'X') axis = 0;
-        else if (a == 'Y') axis = 1;
-        else if (a == 'Z') axis = 2;
+        if (mask == 0) mask = 7;
     }
+    bool all = (mask == 7);
     g_homing = true;
     g_hold = false;
     gcode_request_hold(false);
-    bool ok = (axis < 0) ? limits_home_all() : limits_homming_axis(axis);
-    if (ok && axis < 0 && cnf.zero_after_home) gcode_set_origin_after_home();
+    bool ok = true;
+    if (all) {
+        ok = limits_home_all();
+    } else {
+        const int order[3] = { 2, 0, 1 };   // Z, X, Y
+        for (int i = 0; i < 3 && ok; i++) {
+            int a = order[i];
+            if (mask & (1 << a)) ok = limits_homming_axis(a);
+        }
+    }
+    if (ok && all && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
     g_homing = false;
     if (!ok) c->send("[MSG:Homing failed]\r\n");
@@ -337,6 +355,46 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line == "$13") {
         char b[32];
         snprintf(b, sizeof b, "$13=%d\r\n", g_report_inch.load() ? 1 : 0);
+        c->send(b);
+        c->send("ok\r\n");
+        return;
+    }
+    if (line.compare(0, 3, "$3=") == 0) {
+        // Mascara de inversion de sentido (X=1, Y=2, Z=4), igual que GRBL.
+        int v = atoi(line.c_str() + 3);
+        cnf.x_invert_dir = (v & 1) != 0;
+        cnf.y_invert_dir = (v & 2) != 0;
+        cnf.z_invert_dir = (v & 4) != 0;
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$3") {
+        int dir_mask = 0;
+        if (cnf.x_invert_dir) dir_mask |= 1;
+        if (cnf.y_invert_dir) dir_mask |= 2;
+        if (cnf.z_invert_dir) dir_mask |= 4;
+        char b[32];
+        snprintf(b, sizeof b, "$3=%d\r\n", dir_mask);
+        c->send(b);
+        c->send("ok\r\n");
+        return;
+    }
+    if (line.compare(0, 4, "$23=") == 0) {
+        // Bit activo = homing hacia MIN (X=1, Y=2, Z=4), igual que GRBL.
+        int v = atoi(line.c_str() + 4);
+        cnf.x_home_dir = (v & 1) ? -1 : 1;
+        cnf.y_home_dir = (v & 2) ? -1 : 1;
+        cnf.z_home_dir = (v & 4) ? -1 : 1;
+        limits_init();
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$23") {
+        int home_mask = 0;
+        for (int a = 0; a < 3; a++)
+            if (!axis_homes_to_max(a)) home_mask |= 1 << a;
+        char b[32];
+        snprintf(b, sizeof b, "$23=%d\r\n", home_mask);
         c->send(b);
         c->send("ok\r\n");
         return;
