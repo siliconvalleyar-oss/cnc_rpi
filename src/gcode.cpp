@@ -1538,35 +1538,51 @@ void gcode_format_gc(char* out, int n) {
         case 30: motion = "G3"; break;
         default: motion = "G0"; break;
     }
+    char wcs[24];
+    gcode_wcs_format(M.cs, wcs, sizeof wcs);
     snprintf(out, (size_t)n,
-             "[GC:%s G%d G%d G%d G94 M%d M%d T%d F%.0f S%.0f]",
-             motion, M.plane, M.metric ? 21 : 20, M.absolute ? 90 : 91,
+             "[GC:%s %s G%d G%d G%d G94 M%d M%d T%d F%.0f S%.0f]",
+             motion, wcs, M.plane, M.metric ? 21 : 20, M.absolute ? 90 : 91,
              M.spindle ? M.spindle : 5, M.coolant ? 8 : 9,
              gcode_get_tool(), M.feed, M.spindle_speed);
+}
+
+static bool g_report_inch_gcode = false;
+
+void gcode_set_report_inch(bool inch) { g_report_inch_gcode = inch; }
+
+void gcode_get_io(bool* spindle_on, bool* coolant_on, float* spindle_speed) {
+    if (spindle_on) *spindle_on = (M.spindle != 0);
+    if (coolant_on) *coolant_on = M.coolant;
+    if (spindle_speed) *spindle_speed = (float)M.spindle_speed;
+}
+
+static double fmt_len(double v) {
+    return g_report_inch_gcode ? v / 25.4 : v;
 }
 
 void gcode_format_params(char* out, int n) {
     if (!out || n <= 0) return;
     int len = 0;
     len += snprintf(out + len, (size_t)(n - len), "[G54:%.3f,%.3f,%.3f]\r\n",
-                    M.g5x[0][0], M.g5x[0][1], M.g5x[0][2]);
+                    fmt_len(M.g5x[0][0]), fmt_len(M.g5x[0][1]), fmt_len(M.g5x[0][2]));
     for (int i = 1; i < 6 && len < n; i++) {
         len += snprintf(out + len, (size_t)(n - len), "[G%d:%.3f,%.3f,%.3f]\r\n",
-                        54 + i, M.g5x[i][0], M.g5x[i][1], M.g5x[i][2]);
+                        54 + i, fmt_len(M.g5x[i][0]), fmt_len(M.g5x[i][1]), fmt_len(M.g5x[i][2]));
     }
     if (len < n)
         len += snprintf(out + len, (size_t)(n - len), "[G28:0.000,0.000,0.000]\r\n");
     if (len < n)
         len += snprintf(out + len, (size_t)(n - len), "[G30:%.3f,%.3f,%.3f]\r\n",
-                        M.g30[0], M.g30[1], M.g30[2]);
+                        fmt_len(M.g30[0]), fmt_len(M.g30[1]), fmt_len(M.g30[2]));
     if (len < n)
         len += snprintf(out + len, (size_t)(n - len), "[G92:%.3f,%.3f,%.3f]\r\n",
-                        M.g92[0], M.g92[1], M.g92[2]);
+                        fmt_len(M.g92[0]), fmt_len(M.g92[1]), fmt_len(M.g92[2]));
     if (len < n)
-        len += snprintf(out + len, (size_t)(n - len), "[TLO:%.3f]\r\n", M.tlo[2]);
+        len += snprintf(out + len, (size_t)(n - len), "[TLO:%.3f]\r\n", fmt_len(M.tlo[2]));
     if (len < n)
         snprintf(out + len, (size_t)(n - len), "[PRB:%.3f,%.3f,%.3f:%d]\r\n",
-                 g_prb[0], g_prb[1], g_prb[2], g_prb_ok ? 1 : 0);
+                 fmt_len(g_prb[0]), fmt_len(g_prb[1]), fmt_len(g_prb[2]), g_prb_ok ? 1 : 0);
 }
 
 bool gcode_exec_line(const char* line) {

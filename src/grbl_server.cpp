@@ -121,19 +121,33 @@ void build_status(std::string& out) {
     else if (g_jog_active.load()) st = "Jog";
     else if (pr.running || stepper_any_moving()) st = "Run";
 
-    float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
-                                      : stepper_get_feed_rate();
+    float feed = stepper_any_moving() ? stepper_actual_feed_mm_min() : 0.0f;
     if (g_report_inch.load()) feed /= 25.4f;
     int ov = stepper_get_feed_override();
 
-    char b[256];
+    bool sp_on = false, cl_on = false;
+    float rpm = 0.0f;
+    gcode_get_io(&sp_on, &cl_on, &rpm);
+    if (!sp_on) rpm = 0.0f;
+    char act[8];
+    int ai = 0;
+    if (sp_on) act[ai++] = 'S';
+    if (cl_on) act[ai++] = 'F';
+    act[ai] = '\0';
+    char wcs[24];
+    gcode_wcs_format(gcode_get_active_wcs(), wcs, sizeof wcs);
+    int homed = limits_are_all_homed() ? 1 : 0;
+
+    char b[320];
     snprintf(b, sizeof b,
-             "<%s|MPos:%.3f,%.3f,%.3f|FS:%.0f,0|WCO:%.3f,%.3f,%.3f|Ov:%d,100,100>\r\n",
+             "<%s|MPos:%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f"
+             "|Ov:%d,100,100|H:%d|WCS:%s|T:%d|A:%s|Ln:%d>\r\n",
              st,
              mp[0] * scale, mp[1] * scale, mp[2] * scale,
-             feed,
+             feed, rpm,
              wco[0] * scale, wco[1] * scale, wco[2] * scale,
-             ov);
+             ov, homed, wcs, gcode_get_tool(), act,
+             pr.running ? pr.line : 0);
     out += b;
     if (cnf.probe_pin >= 0 && stepper_probe_triggered())
         out.insert(out.rfind('>'), "|Pn:P");
@@ -151,9 +165,9 @@ void send_settings(const std::shared_ptr<Conn>& c) {
     std::string s;
     char b[128];
     const int fixed[][2] = {
-        {0, 10}, {1, 25}, {2, 0}, {4, 0}, {5, 0}, {6, 0},
-        {10, 1}, {20, 0}, {21, 0}, {22, 1},
-        {24, 25}, {25, 500}, {26, 250}, {27, 1},
+        {0, 5}, {1, 255}, {2, 0},
+        {10, 1}, {21, 0}, {22, 1},
+        {24, 250}, {25, 1000}, {26, 25}, {27, 5},
         {30, 1000}, {31, 0}, {32, 0}
     };
     for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
@@ -167,6 +181,13 @@ void send_settings(const std::shared_ptr<Conn>& c) {
         if (inv) dir_mask |= 1 << a;
     }
     snprintf(b, sizeof b, "$3=%d\r\n", dir_mask);
+    s += b;
+    // $4: invertir pin ENABLE. $5: invertir finales. $6: invertir sonda.
+    snprintf(b, sizeof b, "$4=%d\r\n$5=%d\r\n$6=%d\r\n$20=%d\r\n",
+             cnf.x_en_level != 0 ? 1 : 0,
+             cnf.limit_active_low ? 0 : 1,
+             cnf.probe_active_low ? 0 : 1,
+             cnf.soft_limits ? 1 : 0);
     s += b;
     // $23: bit activo = el eje hace homing hacia MIN (X=1, Y=2, Z=4).
     int home_mask = 0;
@@ -301,12 +322,82 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
     c->send(ok ? "ok\r\n" : "error:1\r\n");
 }
 
+// Definiciones de ajustes para la pestana Firmware de ncSender ($EG/$ES).
+// Formato: [SETTING:id|grupo|nombre|unidad|tipo|formato|min|max]
+void send_setting_defs(const std::shared_ptr<Conn>& c) {
+    struct Def { int id, group; const char* name; const char* unit; int type; const char* fmt; const char* min; const char* max; };
+    static const Def defs[] = {
+        {0, 2, "Step pulse time", "microseconds", 5, "", "3", ""},
+        {1, 2, "Step idle delay", "ms", 5, "", "0", "255"},
+        {3, 2, "Step direction invert", "", 2, "X,Y,Z", "", ""},
+        {4, 2, "Invert step enable pin", "", 0, "", "", ""},
+        {5, 3, "Invert limit pins", "", 0, "", "", ""},
+        {6, 1, "Invert probe pin", "", 0, "", "", ""},
+        {10, 1, "Status report options", "", 2, "Machine position,Buffer state", "", ""},
+        {11, 1, "Junction deviation", "mm", 6, "", "", ""},
+        {12, 1, "Arc tolerance", "mm", 6, "", "", ""},
+        {13, 1, "Report in inches", "", 0, "", "", ""},
+        {20, 3, "Soft limits enable", "", 0, "", "", ""},
+        {21, 3, "Hard limits enable", "", 0, "", "", ""},
+        {22, 4, "Homing cycle enable", "", 0, "", "", ""},
+        {23, 4, "Homing direction invert", "", 2, "X,Y,Z", "", ""},
+        {24, 4, "Homing locate feed rate", "mm/min", 6, "", "", ""},
+        {25, 4, "Homing search seek rate", "mm/min", 6, "", "", ""},
+        {26, 4, "Homing switch debounce delay", "ms", 5, "", "", ""},
+        {27, 4, "Homing switch pull-off distance", "mm", 6, "", "", ""},
+        {30, 5, "Maximum spindle speed", "RPM", 6, "", "", ""},
+        {31, 5, "Minimum spindle speed", "RPM", 6, "", "", ""},
+        {32, 5, "Laser mode", "", 0, "", "", ""},
+        {100, 6, "X-axis travel resolution", "step/mm", 6, "", "", ""},
+        {101, 6, "Y-axis travel resolution", "step/mm", 6, "", "", ""},
+        {102, 6, "Z-axis travel resolution", "step/mm", 6, "", "", ""},
+        {110, 6, "X-axis maximum rate", "mm/min", 6, "", "", ""},
+        {111, 6, "Y-axis maximum rate", "mm/min", 6, "", "", ""},
+        {112, 6, "Z-axis maximum rate", "mm/min", 6, "", "", ""},
+        {120, 6, "X-axis acceleration", "mm/sec^2", 6, "", "", ""},
+        {121, 6, "Y-axis acceleration", "mm/sec^2", 6, "", "", ""},
+        {122, 6, "Z-axis acceleration", "mm/sec^2", 6, "", "", ""},
+        {130, 6, "X-axis maximum travel", "mm", 6, "", "", ""},
+        {131, 6, "Y-axis maximum travel", "mm", 6, "", "", ""},
+        {132, 6, "Z-axis maximum travel", "mm", 6, "", "", ""}
+    };
+    std::string s;
+    char b[160];
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        const Def& d = defs[i];
+        snprintf(b, sizeof b, "[SETTING:%d|%d|%s|%s|%d|%s|%s|%s]\r\n",
+                 d.id, d.group, d.name, d.unit, d.type, d.fmt, d.min, d.max);
+        s += b;
+    }
+    c->send(s);
+}
+
 void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line == "$I") {
         c->send("[VER:1.1h.20190825:]\r\n");
         c->send("[OPT:V,15,128]\r\n");
         c->send("[NEWOPT:ENUMS,RT+,HOME,ES,REBOOT,EXPR,TC,SED,RTC,ETH,YM]\r\n");
+        c->send("[AXS:3:XYZ]\r\n");
         c->send("[FIRMWARE:grblHAL]\r\n");
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$EG") {
+        c->send("[SETTINGGROUP:1|0|General]\r\n");
+        c->send("[SETTINGGROUP:2|0|Stepper]\r\n");
+        c->send("[SETTINGGROUP:3|0|Limits]\r\n");
+        c->send("[SETTINGGROUP:4|0|Homing]\r\n");
+        c->send("[SETTINGGROUP:5|0|Spindle]\r\n");
+        c->send("[SETTINGGROUP:6|0|Axes]\r\n");
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$ES") {
+        send_setting_defs(c);
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$ESH" || line == "$EA" || line == "$EE") {
         c->send("ok\r\n");
         return;
     }
@@ -349,6 +440,7 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line.compare(0, 4, "$13=") == 0) {
         int v = atoi(line.c_str() + 4);
         g_report_inch = (v != 0);
+        gcode_set_report_inch(v != 0);
         c->send("ok\r\n");
         return;
     }
@@ -424,8 +516,44 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
         c->send("ok\r\n");
         return;
     }
-    if (line.find('=') != std::string::npos) {
-        // Escritura de ajustes ($n=valor): se acepta.
+    if (line[0] == '$' && line.find('=') != std::string::npos) {
+        // Escritura de ajustes desde ncSender ($n=valor).
+        int id = atoi(line.c_str() + 1);
+        double v = atof(line.c_str() + line.find('=') + 1);
+        switch (id) {
+            case 4:
+                cnf.x_en_level = cnf.y_en_level = cnf.z_en_level = (v != 0) ? 1 : 0;
+                break;
+            case 5:
+                cnf.limit_active_low = (v == 0);
+                limits_init();
+                break;
+            case 6:
+                cnf.probe_active_low = (v == 0);
+                break;
+            case 20:
+                cnf.soft_limits = (v != 0);
+                break;
+            case 100: if (v > 0) cnf.x_steps_per_mm = (float)v; break;
+            case 101: if (v > 0) cnf.y_steps_per_mm = (float)v; break;
+            case 102: if (v > 0) cnf.z_steps_per_mm = (float)v; break;
+            case 110: case 111: case 112:
+                if (v > 0) cnf.default_feed = (float)v;
+                break;
+            case 120: if (v > 0) cnf.x_accel = (float)v; break;
+            case 121: if (v > 0) cnf.y_accel = (float)v; break;
+            case 122: if (v > 0) cnf.z_accel = (float)v; break;
+            case 130: if (v > 0) cnf.x_max_travel = (float)v; break;
+            case 131: if (v > 0) cnf.y_max_travel = (float)v; break;
+            case 132: if (v > 0) cnf.z_max_travel = (float)v; break;
+            default: break;
+        }
+        if (id >= 100 && id <= 102) {
+            // Mantener la posicion en mm al cambiar pasos/mm.
+            CncPosition p = stepper_get_position();
+            stepper_set_position(p.x, p.y, p.z);
+            gcode_sync_position();
+        }
         c->send("ok\r\n");
         return;
     }

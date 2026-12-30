@@ -84,5 +84,9 @@ void gcode_format_gc(char* out, int n);
 // Formatea parametros $#: lineas [G54:...]...[PRB:...] con \r\n
 void gcode_format_params(char* out, int n);
 int gcode_get_tool(void);
+// Estado de husillo/refrigerante para el reporte de estado.
+void gcode_get_io(bool* spindle_on, bool* coolant_on, float* spindle_speed);
+// $13=1: $# informa longitudes en pulgadas (como GRBL).
+void gcode_set_report_inch(bool inch);
 
 #endif // _GCODE_H_
