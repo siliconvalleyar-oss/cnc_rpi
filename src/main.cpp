@@ -189,6 +189,9 @@ void app_refresh_display(void) {
 
 static void* display_thread_fn(void* arg) {
     (void)arg;
+    // Este hilo hereda la prioridad RT del hilo principal; I2C debe correr
+    // en prioridad normal para no retrasar los pulsos STEP.
+    gpio_hal_normal_thread();
     while (g_display_running) {
         gpio_hal_delay_ms(200);
         if (!g_display_running) break;

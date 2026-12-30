@@ -644,6 +644,7 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
 }
 
 void connection_reader(std::shared_ptr<Conn> c) {
+    gpio_hal_normal_thread();
     std::string line;
     unsigned char buf[256];
     while (g_running.load()) {
@@ -761,6 +762,7 @@ void exec_loop() {
 // ---------------------- transporte TCP y serie -------------------------------
 
 void tcp_server_loop() {
+    gpio_hal_normal_thread();
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) {
         printf("GRBL TCP: no se pudo crear socket (%s)\n", strerror(errno));

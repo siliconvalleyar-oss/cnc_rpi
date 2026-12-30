@@ -202,6 +202,13 @@ void gpio_hal_realtime_thread(void) {
     }
 }
 
+void gpio_hal_normal_thread(void) {
+    struct sched_param sp;
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = 0;
+    sched_setscheduler(0, SCHED_OTHER, &sp);
+}
+
 void gpio_hal_close(void) {
     if (g_lines_init) {
         for (int i = 0; i <= GPIO_MAX_PIN; i++) {

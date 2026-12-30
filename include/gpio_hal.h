@@ -44,6 +44,8 @@ void gpio_hal_delay_ms(uint64_t ms);
 
 // Best-effort real-time priority for the current thread (step generation).
 void gpio_hal_realtime_thread(void);
+// Return the current thread to normal scheduling (OLED, red, consola).
+void gpio_hal_normal_thread(void);
 
 // Close GPIO subsystem (call once at cleanup).
 void gpio_hal_close(void);
