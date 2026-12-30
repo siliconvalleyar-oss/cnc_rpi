@@ -135,6 +135,8 @@ void build_status(std::string& out) {
              wco[0] * scale, wco[1] * scale, wco[2] * scale,
              ov);
     out += b;
+    if (cnf.probe_pin >= 0 && stepper_probe_triggered())
+        out.insert(out.rfind('>'), "|Pn:P");
 }
 
 void send_status(const std::shared_ptr<Conn>& c) {
@@ -192,31 +194,54 @@ bool is_jog_line(const std::string& line) {
 
 void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
     g_jog_cancel = false;
-    double dx = 0.0, dy = 0.0, dz = 0.0, feed = cnf.default_feed;
-    const char* p = line.c_str();
+    // G90/G91 y G20/G21: por defecto los modales; en $J solo valen para este jog.
+    GcodeParserState st = gcode_parser_get_state();
+    bool absolute = st.absolute, inches = st.inches, machine = false;
+    bool has[3] = { false, false, false };
+    double val[3] = { 0.0, 0.0, 0.0 }, feed = 0.0;
+    const char* p = line.c_str() + 3;   // saltar "$J="
     while (*p) {
-        while (*p && (isspace((unsigned char)*p) || *p == '=')) p++;
-        if (!*p) break;
+        if (isspace((unsigned char)*p)) { p++; continue; }
         char L = (char)toupper((unsigned char)*p++);
-        if (L == 'G' || L == 'M' || L == 'N') {
-            char* end = NULL;
-            strtod(p, &end);
-            if (end != p) p = end;
-            continue;
-        }
         char* end = NULL;
         double v = strtod(p, &end);
-        if (end == p) { p++; continue; }
+        if (end == p) { c->send("error:2\r\n"); return; }
         p = end;
         switch (L) {
-            case 'X': dx = v; break;
-            case 'Y': dy = v; break;
-            case 'Z': dz = v; break;
+            case 'G':
+                switch ((int)(v * 10.0 + 0.5)) {
+                    case 200: inches = true; break;
+                    case 210: inches = false; break;
+                    case 530: machine = true; break;
+                    case 900: absolute = true; break;
+                    case 910: absolute = false; break;
+                    default: c->send("error:16\r\n"); return;
+                }
+                break;
+            case 'X': case 'Y': case 'Z':
+                has[L - 'X'] = true; val[L - 'X'] = v; break;
             case 'F': feed = v; break;
-            default: break;
+            case 'N': break;
+            default: c->send("error:16\r\n"); return;
         }
     }
-    if (feed <= 0.0) feed = cnf.default_feed;
+    const double unit = inches ? 25.4 : 1.0;
+    feed = feed > 0.0 ? feed * unit : cnf.default_feed;
+
+    gcode_sync_position();
+    CncPosition cur = stepper_get_position();
+    const double pos[3] = { cur.x, cur.y, cur.z };
+    float wco[3];
+    gcode_get_wco(wco);
+    double d[3] = { 0.0, 0.0, 0.0 };
+    for (int a = 0; a < 3; a++) {
+        if (!has[a]) continue;
+        const double mm = val[a] * unit;
+        if (machine) d[a] = mm - pos[a];
+        else if (absolute) d[a] = mm + wco[a] - pos[a];
+        else d[a] = mm;
+    }
+    const double dx = d[0], dy = d[1], dz = d[2];
     g_jog_active = true;
     bool ok = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, (float)feed);
     g_jog_active = false;
@@ -251,7 +276,6 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
     bool ok = (axis < 0) ? limits_home_all() : limits_homming_axis(axis);
     if (ok && axis < 0 && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
-    stepper_set_enable(false);
     g_homing = false;
     if (!ok) c->send("[MSG:Homing failed]\r\n");
     if (stepper_stop_requested()) return;
@@ -393,15 +417,19 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
     if (b == 0x18) {
         line.clear();
         g_hold = false;
-        gcode_request_hold(false);
         gcode_request_stop();
         stepper_request_stop();
+        gcode_request_hold(false);
         enqueue(c, "", true);
     } else if (b == '?' || b == 0x87) {
         send_status(c);
     } else if (b == '!') {
-        g_hold = true;
-        gcode_request_hold(true);
+        if (g_jog_active.load()) {     // como GRBL: ! durante jog lo cancela
+            jog_cancel(c);
+        } else {
+            g_hold = true;
+            gcode_request_hold(true);
+        }
     } else if (b == '~') {
         g_hold = false;
         gcode_request_hold(false);
@@ -525,6 +553,15 @@ void exec_loop() {
         gcode_set_serial_mode(true);
         bool ok = gcode_exec_line(line.c_str());
         gcode_set_serial_mode(false);
+        float prb[3];
+        bool prb_ok = false;
+        if (gcode_take_probe_result(prb, &prb_ok)) {
+            const float k = g_report_inch.load() ? (1.0f / 25.4f) : 1.0f;
+            char b[96];
+            snprintf(b, sizeof b, "[PRB:%.3f,%.3f,%.3f:%d]\r\n",
+                     prb[0] * k, prb[1] * k, prb[2] * k, prb_ok ? 1 : 0);
+            cmd.conn->send(b);
+        }
         if (stepper_stop_requested()) continue;
         cmd.conn->send(ok ? "ok\r\n" : "error:20\r\n");
     }
