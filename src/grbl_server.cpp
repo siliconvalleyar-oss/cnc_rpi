@@ -194,9 +194,10 @@ bool is_jog_line(const std::string& line) {
 
 void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
     g_jog_cancel = false;
-    // G90/G91 y G20/G21: por defecto los modales; en $J solo valen para este jog.
-    GcodeParserState st = gcode_parser_get_state();
-    bool absolute = st.absolute, inches = st.inches, machine = false;
+    // G90/G91 y G20/G21: en $J solo valen para este jog. Por defecto el jog
+    // es relativo en mm (G91/G21), como en GRBL: ncSender envia $J=Y-5 F200
+    // sin G91 y no debe heredar el modo modal del interprete.
+    bool absolute = false, inches = false, machine = false;
     bool has[3] = { false, false, false };
     double val[3] = { 0.0, 0.0, 0.0 }, feed = 0.0;
     const char* p = line.c_str() + 3;   // saltar "$J="

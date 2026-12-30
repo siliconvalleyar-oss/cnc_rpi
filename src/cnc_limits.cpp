@@ -15,12 +15,12 @@ static bool g_all_homed = false;
 
 // Default homing parameters
 static HomingParams g_homing_defaults[3] = {
-    // X axis: seek 600 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
-    {600.0f, 100.0f, 5.0f, true, true},
-    // Y axis: seek 600 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
-    {600.0f, 100.0f, 5.0f, true, true},
-    // Z axis: seek 300 mm/min, locate 60 mm/min, pull-off 10 mm, min limit, active low
-    {300.0f, 60.0f, 10.0f, true, true}
+    // X axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
+    {1000.0f, 250.0f, 5.0f, true, true},
+    // Y axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
+    {1000.0f, 250.0f, 5.0f, true, true},
+    // Z axis: seek 400 mm/min, locate 100 mm/min, pull-off 10 mm, min limit, active low
+    {400.0f, 100.0f, 10.0f, true, true}
 };
 
 static bool limit_polarity(int override_val, bool global_active_low) {
@@ -192,7 +192,7 @@ static bool homing_pull_off(int axis, int dir, const HomingParams& params) {
     gpio_hal_delay_ms(100);   // dejar asentar antes de invertir el sentido
     bool error = false;
     stepper_move_raw_mm(axis, -dir * params.pull_off_distance,
-                        params.speed_seek, &error);
+                        params.speed_locate, &error);
     if (error) {
         printf("Homing eje %d: ERROR al retroceder del interruptor\n", axis);
         return false;
