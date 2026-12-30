@@ -42,20 +42,20 @@
 
 // === STEPS PER MM CALCULATIONS ===
 // Motor: 200 steps/rev (1.8°)
-// Microstepping: 1/16 = 3200 steps/rev
+// TB6600 en 1/8: 1600 pulsos/rev (igual que cnc.conf)
 //
-// X and Y: GT2 belt with 20-tooth pulley
-//   - Pulley circumference: 20 teeth × 2mm pitch = 40mm per rev
-//   - Steps per mm: 3200 steps / 40mm = 80 steps/mm
+// X and Y: correa GT2 con polea de 20 dientes
+//   - Perimetro: 20 dientes x 2 mm = 40 mm por vuelta
+//   - Pasos por mm: 1600 / 40 = 40 pasos/mm
 //
-#define X_STEPS_PER_MM   80.0
-#define Y_STEPS_PER_MM   80.0
+#define X_STEPS_PER_MM   40.0
+#define Y_STEPS_PER_MM   40.0
 //
-// Z: 8mm lead screw
-//   - 1 revolution = 8mm
-//   - Steps per mm: 3200 steps / 8mm = 400 steps/mm
+// Z: tornillo de 8 mm por vuelta
+//   - 1 vuelta = 8 mm
+//   - Pasos por mm: 1600 / 8 = 200 pasos/mm
 //
-#define Z_STEPS_PER_MM   400.0
+#define Z_STEPS_PER_MM   200.0
 
 // === DEFAULT FEED RATES (mm/min) ===
 #define DEFAULT_FEED_RATE 1000.0

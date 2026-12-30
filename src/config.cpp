@@ -67,8 +67,8 @@ void config_set_defaults(CncConfig* c) {
     c->y_pulloff = 5.0f;
     c->z_pulloff = 10.0f;
 
-    // Sonda deshabilitada por defecto: asignar un GPIO libre en cnc.conf
-    c->probe_pin = -1;
+    // Sonda en GPIO18, activa en bajo (igual que cnc.conf).
+    c->probe_pin = 18;
     c->probe_active_low = true;
     c->probe_timeout_ms = 5000;
 
@@ -84,7 +84,7 @@ void config_set_defaults(CncConfig* c) {
     c->estop_active_low = true;
 
     snprintf(c->gcode_dir, sizeof(c->gcode_dir), "%s", GCODE_DIR);
-    snprintf(c->serial_port, sizeof(c->serial_port), "%s", "-1");
+    snprintf(c->serial_port, sizeof(c->serial_port), "%s", "ttyAMA0");
     c->tcp_port = 2323;   // servidor GRBL TCP para ncSender
 }
 

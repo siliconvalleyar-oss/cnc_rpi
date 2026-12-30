@@ -697,6 +697,10 @@ void connection_reader(std::shared_ptr<Conn> c) {
 // ---------------------- ejecutor de comandos ----------------------------------
 
 void exec_loop() {
+    // Las ordenes de ncSender mueven los motores desde este hilo: usar la
+    // misma prioridad de tiempo real que el hilo del menu para evitar pausas
+    // de pasos por tareas de red, pantalla u otras.
+    gpio_hal_realtime_thread();
     for (;;) {
         Cmd cmd;
         {
