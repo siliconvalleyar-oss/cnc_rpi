@@ -15,7 +15,7 @@ static const int kEnPin[3]   = { EN_PIN_X,   EN_PIN_Y,   EN_PIN_Z   };
 
 // Tiempos minimos del TB6600: ancho de pulso STEP >= 2.2 us, setup DIR >= 5 us.
 #define STEP_PULSE_US   5
-#define DIR_SETUP_US    10
+#define DIR_SETUP_US    50
 
 // --- Estado interno ---------------------------------------------------------
 static long g_steps[3] = { 0, 0, 0 };          // Posicion de maquina en pasos enteros
@@ -35,9 +35,6 @@ static long g_probe_sim_count = 0;
 static volatile float g_actual_feed = 0.0f;
 static bool g_estop_sim = false;
 static volatile bool g_stop_req = false;
-static volatile bool g_hold_req = false;
-static void (*g_poll_hook)(void) = NULL;
-static int64_t g_last_poll_ns = 0;
 static CncStepperState g_stepper = {
     false, false, false,
     true, true, true,
@@ -91,6 +88,16 @@ static void wait_next_tick(int64_t* next_tick_ns, double interval_us) {
     }
 }
 
+// Intervalo entre pasos con rampa: s_mm es la distancia desde el extremo de la
+// rampa (arranque o parada) y vmax la velocidad pedida en mm/s.
+static double ramp_interval_us(int axis, double s_mm, double vmax, double spm) {
+    double v0 = (double)cnf.start_speed / 60.0;
+    double v = sqrt(v0 * v0 + 2.0 * (double)axis_accel(axis) * s_mm);
+    if (v > vmax) v = vmax;
+    double us = 1.0e6 / (v * spm);
+    return us < (double)(STEP_PULSE_US + 5) ? (double)(STEP_PULSE_US + 5) : us;
+}
+
 bool stepper_estop_triggered(void) {
     if (g_estop_sim) return true;
     if (cnf.estop_pin < 0) return false;
@@ -106,25 +113,6 @@ void stepper_estop_sim_set(bool triggered) {
 void stepper_request_stop(void) { g_stop_req = true; }
 void stepper_clear_stop_request(void) { g_stop_req = false; }
 bool stepper_stop_requested(void) { return g_stop_req; }
-
-void stepper_set_hold(bool hold) { g_hold_req = hold; }
-void stepper_set_poll_hook(void (*hook)(void)) { g_poll_hook = hook; }
-
-static void poll_hook_run(void) {
-    if (!g_poll_hook) return;
-    int64_t now = gpio_hal_time_ns();
-    if (now - g_last_poll_ns < 20000000LL) return;   // cada 20 ms
-    g_last_poll_ns = now;
-    g_poll_hook();
-}
-
-// Espera detenido mientras dure la pausa; sale tambien con stop o estop.
-static void wait_while_held(void) {
-    while (g_hold_req && !g_stop_req && !stepper_estop_triggered()) {
-        gpio_hal_delay_ms(5);
-        poll_hook_run();
-    }
-}
 
 float stepper_actual_feed_mm_min(void) {
     return g_actual_feed;
@@ -347,19 +335,8 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     bool abort_hit = false;
     int64_t t_start = gpio_hal_time_ns();
     int64_t next_tick_ns = t_start;
-    double v_prev = 0.0;        // 0 = arrancando desde parado
-    int64_t held_ns = 0;        // tiempo en pausa (no cuenta para el avance real)
 
     for (long tick = 0; tick < max_steps; tick++) {
-        poll_hook_run();
-        // Pausa: una vez frenado, esperar aqui sin dar pasos.
-        if (g_hold_req && v_prev <= v_start + 1e-6) {
-            int64_t t0 = gpio_hal_time_ns();
-            wait_while_held();
-            held_ns += gpio_hal_time_ns() - t0;
-            v_prev = 0.0;
-            next_tick_ns = gpio_hal_time_ns();
-        }
         // Cancelacion (reset/stop serial), paro de emergencia y finales.
         if (g_stop_req) { abort_hit = true; break; }
         if (stepper_estop_triggered()) { estop_hit = true; break; }
@@ -376,20 +353,14 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         if (limit_hit) break;
 
         // Velocidad permitida en este tick (rampa de aceleracion y frenado).
+        double s = (double)tick * step_len;
         double rem = (double)(max_steps - tick) * step_len;
         double v = v_target;
-        double v_acc = v_prev > 0.0 ? sqrt(v_prev * v_prev + 2.0 * accel * step_len)
-                                    : v_start;
+        double v_acc = sqrt(v_start * v_start + 2.0 * accel * s);
         double v_dec = sqrt(v_start * v_start + 2.0 * accel * rem);
         if (v_acc < v) v = v_acc;
         if (v_dec < v) v = v_dec;
-        if (g_hold_req && v_prev > 0.0) {   // frenar para la pausa
-            double v2 = v_prev * v_prev - 2.0 * accel * step_len;
-            double v_hold = v2 > 0.0 ? sqrt(v2) : 0.0;
-            if (v_hold < v) v = v_hold;
-        }
         if (v < v_start) v = v_start;
-        v_prev = v;
         double interval_us = step_len / v * 1.0e6;
         if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
 
@@ -438,7 +409,7 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     }
 
     // Avance real medido (mm/min) sobre el tiempo transcurrido.
-    double elapsed_s = (double)(gpio_hal_time_ns() - t_start - held_ns) / 1.0e9;
+    double elapsed_s = (double)(gpio_hal_time_ns() - t_start) / 1.0e9;
     if (elapsed_s > 1e-6) g_actual_feed = (float)(length_mm * 60.0 / elapsed_s);
     else g_actual_feed = effective_feed;
 
@@ -596,13 +567,6 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     int64_t next_tick_ns = start_ns;
 
     for (long tick = 0; tick < max_steps; tick++) {
-        poll_hook_run();
-        if (g_hold_req) {
-            int64_t t0 = gpio_hal_time_ns();
-            wait_while_held();
-            start_ns += gpio_hal_time_ns() - t0;
-            next_tick_ns = gpio_hal_time_ns();
-        }
         if (g_stop_req) { result = -5; break; }
         bool trig = stepper_probe_triggered();
         if (expect_triggered ? trig : !trig) { result = 1; break; }
@@ -669,7 +633,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     printf("Sonda: %s | eje=%s | pos=X%.3f Y%.3f Z%.3f | pasos=%ld,%ld,%ld | error=%s | t=%.3fs\n",
            estado, eje, res.pos[0], res.pos[1], res.pos[2],
            res.steps[0], res.steps[1], res.steps[2], err, res.elapsed_s);
-    if (result == -4) stepper_set_enable(false);
+    stepper_set_enable(false);
     return res;
 }
 
@@ -731,9 +695,8 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
     gpio_hal_delay_us(DIR_SETUP_US);
 
     long abs_steps = labs(dsteps);
-    float moved_mm = fabsf((float)dsteps / axis_steps_per_mm(axis));
-    double interval_us = ((double)moved_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)abs_steps);
-    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+    double spm = axis_steps_per_mm(axis);
+    double vmax = (double)effective_feed / 60.0;
 
     g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
@@ -759,7 +722,9 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
             default: g_stepper.z_step_count++; break;
         }
         update_position_from_steps();
-        wait_next_tick(&next_tick_ns, interval_us);
+        long from_end = (i < abs_steps - 1 - i) ? i : abs_steps - 1 - i;
+        wait_next_tick(&next_tick_ns,
+                       ramp_interval_us(axis, from_end / spm, vmax, spm));
     }
 
     update_position_from_steps();
@@ -813,8 +778,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
 
     long abs_steps = labs(dsteps);
     int dir_step = positive ? 1 : -1;
-    double interval_us = 60.0 * 1.0e6 / ((double)effective_feed * (double)spm);
-    if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
+    double vmax = (double)effective_feed / 60.0;
 
     g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
@@ -842,7 +806,7 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
         }
         done++;
         update_position_from_steps();
-        wait_next_tick(&next_tick_ns, interval_us);
+        wait_next_tick(&next_tick_ns, ramp_interval_us(axis, i / (double)spm, vmax, spm));
     }
 
     update_position_from_steps();

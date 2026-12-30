@@ -15,12 +15,12 @@ static bool g_all_homed = false;
 
 // Default homing parameters
 static HomingParams g_homing_defaults[3] = {
-    // X axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
-    {1000.0f, 250.0f, 5.0f, true, true},
-    // Y axis: seek 1000 mm/min, locate 250 mm/min, pull-off 5 mm, min limit, active low
-    {1000.0f, 250.0f, 5.0f, true, true},
-    // Z axis: seek 400 mm/min, locate 100 mm/min, pull-off 10 mm, min limit, active low
-    {400.0f, 100.0f, 10.0f, true, true}
+    // X axis: seek 600 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
+    {600.0f, 100.0f, 5.0f, true, true},
+    // Y axis: seek 600 mm/min, locate 100 mm/min, pull-off 5 mm, min limit, active low
+    {600.0f, 100.0f, 5.0f, true, true},
+    // Z axis: seek 300 mm/min, locate 60 mm/min, pull-off 10 mm, min limit, active low
+    {300.0f, 60.0f, 10.0f, true, true}
 };
 
 static bool limit_polarity(int override_val, bool global_active_low) {
@@ -186,8 +186,30 @@ void limits_set_config(int axis, int gpio_min, int gpio_max,
            axis, gpio_min, gpio_max, min_active_low, max_active_low);
 }
 
-// Homing real por eje: busca el final de carrera, retrocede apenas lo detecta
-// y fija el cero del eje, sin volver a empujar el tope.
+// Retrocede pull_off_distance y comprueba que el interruptor quedo libre.
+static bool homing_pull_off(int axis, int dir, const HomingParams& params) {
+    g_homing_state[axis] = HOMING_PULLOFF;
+    gpio_hal_delay_ms(100);   // dejar asentar antes de invertir el sentido
+    bool error = false;
+    stepper_move_raw_mm(axis, -dir * params.pull_off_distance,
+                        params.speed_seek, &error);
+    if (error) {
+        printf("Homing eje %d: ERROR al retroceder del interruptor\n", axis);
+        return false;
+    }
+    bool min_t = false, max_t = false;
+    limits_axis_triggered(axis, &min_t, &max_t);
+    if (params.use_min_limit ? min_t : max_t) {
+        printf("Homing eje %d: ERROR, el final sigue activo tras el retroceso.\n"
+               "       Revise el cableado DIR del driver y la distancia pull-off.\n", axis);
+        return false;
+    }
+    gpio_hal_delay_ms(100);
+    return true;
+}
+
+// Homing por eje: busqueda rapida, retroceso, aproximacion lenta, retroceso
+// final y cero de maquina.
 bool limits_homming_axis(int axis) {
     if (axis < 0 || axis > 2) return false;
 
@@ -229,24 +251,16 @@ bool limits_homming_axis(int axis) {
         return false;
     }
 
-    // 2) Retroceso inmediato (pull-off) para salir del interruptor.
-    // No se vuelve a empujar el tope: apenas se detecta, se separa.
-    g_homing_state[axis] = HOMING_PULLOFF;
-    bool pull_error = false;
-    stepper_move_raw_mm(axis, -dir * params.pull_off_distance,
-                        params.speed_locate, &pull_error);
-    if (pull_error) {
-        printf("Homing eje %d: ERROR al retroceder del interruptor\n", axis);
-        g_homing_state[axis] = HOMING_IDLE;
-        stepper_set_enable(false);
-        return false;
+    // 2) Retroceso. 3) Segunda aproximacion lenta. 4) Retroceso final.
+    bool ok = homing_pull_off(axis, dir, params);
+    if (ok) {
+        g_homing_state[axis] = HOMING_LOCATE;
+        ok = stepper_move_raw_until_limit(axis, dir * (params.pull_off_distance + 5.0f),
+                                          params.speed_locate, NULL, &error) && !error;
+        if (!ok) printf("Homing eje %d: ERROR en la aproximacion lenta\n", axis);
     }
-
-    // 3) Verificar que el interruptor quedo libre tras el retroceso.
-    bool min_t = false, max_t = false;
-    limits_axis_triggered(axis, &min_t, &max_t);
-    if (toward_min ? min_t : max_t) {
-        printf("Homing eje %d: ERROR, el final sigue activo tras el retroceso\n", axis);
+    if (ok) ok = homing_pull_off(axis, dir, params);
+    if (!ok) {
         g_homing_state[axis] = HOMING_IDLE;
         stepper_set_enable(false);
         return false;
@@ -317,6 +331,7 @@ bool limits_home_all(void) {
     }
 
     gcode_sync_position();
+    stepper_set_enable(false);   // liberar drivers al terminar el homing
     printf(ok ? "All axes homed\n" : "Homing con errores\n");
     return ok;
 }
