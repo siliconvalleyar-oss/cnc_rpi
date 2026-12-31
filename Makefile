@@ -57,7 +57,7 @@ cmake:
 		-DPICO_SDK_PATH=$(PICO_SDK_PATH) \
 		-DPICO_STDIO_USB=1
 	@echo "Building project..."
-	cmake --build .bin
+	cmake --build .build
 
 # Direct compilation (may have GCC version compatibility issues with SDK assembly)
 direct: $(OBJ_DIR)/main.o
@@ -82,10 +82,12 @@ $(OBJ_DIR):
 $(BIN_DIR)/app.elf: cmake
 	@echo "Build complete. Binary at $(BIN_DIR)/app.elf"
 
-# Flash to Pico using picotool
+# Flash to Pico using picotool (usar el construido localmente)
+PICOTOOL_PATH ?= /mnt/disk/src/rpico/picotool/build/picotool
+
 flash: $(BIN_DIR)/app.elf
 	@if [ -f $(BIN_DIR)/app.elf ]; then \
-		picotool -x $(BIN_DIR)/app.elf; \
+		$(PICOTOOL_PATH) -x $(BIN_DIR)/app.elf; \
 		echo "Firmware flashed to Pico"; \
 	fi
 
