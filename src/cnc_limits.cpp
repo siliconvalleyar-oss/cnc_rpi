@@ -331,7 +331,9 @@ bool limits_home_all(void) {
     }
 
     gcode_sync_position();
-    stepper_set_enable(false);   // liberar drivers al terminar el homing
+    // Los motores quedan habilitados tras el homing; solo se liberan con
+    // M18/M84, $SLP, alarma o al salir de la aplicacion.
+    if (!ok) stepper_set_enable(false);
     printf(ok ? "All axes homed\n" : "Homing con errores\n");
     return ok;
 }
@@ -352,6 +354,14 @@ void limits_set_homing_state(HomingState state) {
 // Check if all axes are homed
 bool limits_are_all_homed(void) {
     return g_all_homed;
+}
+
+void limits_invalidate_homing(void) {
+    for (int i = 0; i < 3; i++) {
+        g_homed[i] = false;
+        g_homing_state[i] = HOMING_IDLE;
+    }
+    g_all_homed = false;
 }
 
 // Get homing parameters for an axis

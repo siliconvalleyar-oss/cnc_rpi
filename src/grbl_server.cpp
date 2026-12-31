@@ -43,6 +43,7 @@ struct Conn {
 
     void send(const std::string& s) {
         std::lock_guard<std::mutex> lk(wlock);
+        if (fd < 0) return;
         size_t off = 0;
         while (off < s.size()) {
             ssize_t n = ::write(fd, s.data() + off, s.size() - off);
@@ -84,6 +85,7 @@ std::thread g_tcp_thread;
 std::thread g_exec_thread;
 std::mutex g_conns_mu;
 std::vector<std::thread> g_conn_threads;
+std::atomic<int> g_active_conns{0};
 int g_listen_fd = -1;
 int g_serial_fd = -1;
 
@@ -91,6 +93,7 @@ void connection_reader(std::shared_ptr<Conn> c);
 
 void spawn_reader(const std::shared_ptr<Conn>& conn) {
     std::lock_guard<std::mutex> lk(g_conns_mu);
+    g_active_conns.fetch_add(1);
     g_conn_threads.emplace_back(connection_reader, conn);
 }
 
@@ -116,7 +119,7 @@ void build_status(std::string& out) {
 
     const char* st = "Idle";
     if (g_homing.load()) st = "Home";
-    else if (stepper_estop_triggered()) st = "Alarm";
+    else if (gcode_in_alarm() || stepper_estop_triggered()) st = "Alarm";
     else if (g_hold.load() || pr.paused) st = "Hold";
     else if (g_jog_active.load()) st = "Jog";
     else if (pr.running || stepper_any_moving()) st = "Run";
@@ -255,6 +258,11 @@ void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
             default: c->send("error:16\r\n"); return;
         }
     }
+    if (gcode_in_alarm()) { c->send("error:9\r\n"); return; }
+    if (cnf.require_homing && !limits_are_all_homed()) {
+        c->send("error:9\r\n");
+        return;
+    }
     const double unit = inches ? 25.4 : 1.0;
     feed = feed > 0.0 ? feed * unit : cnf.default_feed;
 
@@ -314,10 +322,20 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
             if (mask & (1 << a)) ok = limits_homming_axis(a);
         }
     }
-    if (ok && all && cnf.zero_after_home) gcode_set_origin_after_home();
+    if (ok) {
+        gcode_clear_alarm();
+        if (all && cnf.zero_after_home) gcode_set_origin_after_home();
+    } else {
+        gcode_alarm_set(6);
+    }
     gcode_sync_position();
     g_homing = false;
-    if (!ok) c->send("[MSG:Homing failed]\r\n");
+    if (!ok) {
+        int ac = 0;
+        gcode_take_alarm_event(&ac);
+        c->send("[MSG:Homing failed]\r\n");
+        c->send("ALARM:6\r\n");
+    }
     if (stepper_stop_requested()) return;
     c->send(ok ? "ok\r\n" : "error:1\r\n");
 }
@@ -424,7 +442,15 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
         return;
     }
     if (line == "$X") {
+        gcode_clear_alarm();
+        stepper_clear_stop_request();
         c->send("[MSG:Caution: Unlocked]\r\n");
+        c->send("ok\r\n");
+        return;
+    }
+    if (line == "$SLP") {
+        stepper_set_enable(false);
+        limits_invalidate_homing();
         c->send("ok\r\n");
         return;
     }
@@ -622,6 +648,13 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
         gcode_request_hold(false);
     } else if (b == 0x85) {
         jog_cancel(c);
+    } else if (b == 0x84) {      // safety door: pausa como hold
+        if (g_jog_active.load()) {
+            jog_cancel(c);
+        } else {
+            g_hold = true;
+            gcode_request_hold(true);
+        }
     } else if (b == 0x90) {
         stepper_set_feed_override(100);
     } else if (b == 0x91) {
@@ -641,6 +674,12 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
         if (v < 10) v = 10;
         stepper_set_feed_override(v);
     }
+}
+
+// Bytes de tiempo real GRBL/grblHAL que nunca forman parte de una linea.
+bool is_realtime_byte(unsigned char b) {
+    return b == 0x18 || b == '?' || b == '!' || b == '~' || b == 0x84 ||
+           (b >= 0x85 && b <= 0x9E) || b == 0xA0 || b == 0xA1;
 }
 
 void connection_reader(std::shared_ptr<Conn> c) {
@@ -673,8 +712,7 @@ void connection_reader(std::shared_ptr<Conn> c) {
         }
         for (ssize_t i = 0; i < n; i++) {
             unsigned char b = buf[i];
-            if (b == 0x18 || b == '?' || b == '!' || b == '~' ||
-                (b >= 0x85 && b <= 0x94)) {
+            if (is_realtime_byte(b)) {
                 handle_realtime_byte(c, b, line);
                 continue;
             }
@@ -688,10 +726,25 @@ void connection_reader(std::shared_ptr<Conn> c) {
             }
         }
     }
-    if (c->fd >= 0) {
-        if (c->is_socket) shutdown(c->fd, SHUT_RDWR);
-        ::close(c->fd);
-        c->fd = -1;
+    {
+        std::lock_guard<std::mutex> lk(c->wlock);
+        if (c->fd >= 0) {
+            if (c->is_socket) shutdown(c->fd, SHUT_RDWR);
+            ::close(c->fd);
+            c->fd = -1;
+        }
+    }
+    int remaining = g_active_conns.fetch_sub(1) - 1;
+    if (g_running.load() && remaining == 0) {
+        // Al perder el ultimo cliente: si no hay un archivo del menu en
+        // curso, detener el movimiento y apagar husillo/refrigerante mediante
+        // un reset (hold y salidas off).
+        GcodeProgress pr = gcode_parser_get_progress();
+        if (!pr.running) {
+            gcode_request_stop();
+            stepper_request_stop();
+            enqueue(c, "", true);
+        }
     }
 }
 
@@ -722,7 +775,14 @@ void exec_loop() {
             g_homing = false;
             g_hold = false;
             gcode_request_hold(false);
+            int ac = 0;
+            bool alarm_new = gcode_take_alarm_event(&ac);
             cmd.conn->send(kGreeting);
+            if (alarm_new) {
+                char b[32];
+                snprintf(b, sizeof b, "ALARM:%d\r\n", ac);
+                cmd.conn->send(b);
+            }
             continue;
         }
 
@@ -741,10 +801,30 @@ void exec_loop() {
             handle_dollar(cmd.conn, line);
             continue;
         }
+        if (gcode_in_alarm()) {
+            cmd.conn->send("error:9\r\n");
+            continue;
+        }
 
         gcode_set_serial_mode(true);
         bool ok = gcode_exec_line(line.c_str());
         gcode_set_serial_mode(false);
+        int acode = 0;
+        bool alarm_new = gcode_take_alarm_event(&acode);
+        if (alarm_new) {
+            // Vaciar la cola salvo las ordenes de reset pendientes.
+            {
+                std::lock_guard<std::mutex> lk(g_qmu);
+                for (auto it = g_q.begin(); it != g_q.end(); ) {
+                    if (it->reset) ++it;
+                    else it = g_q.erase(it);
+                }
+            }
+            char b[32];
+            snprintf(b, sizeof b, "ALARM:%d\r\n", acode);
+            cmd.conn->send(b);
+            continue;
+        }
         float prb[3];
         bool prb_ok = false;
         if (gcode_take_probe_result(prb, &prb_ok)) {

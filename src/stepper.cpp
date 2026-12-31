@@ -24,7 +24,21 @@ static CncPosition g_position = { 0.0f, 0.0f, 0.0f }; // Posicion en mm (derivad
 // carreras de datos con el hilo que genera los pulsos STEP.
 static std::atomic<float> g_live[3] = { std::atomic<float>(0.0f), std::atomic<float>(0.0f), std::atomic<float>(0.0f) };
 static bool g_enabled[3] = { false, false, false };
-static volatile bool g_busy = false;
+static std::atomic<bool> g_busy{false};
+
+// Toma g_busy de forma atomica para que dos hilos (menu y ncSender) no
+// generen pulsos a la vez. Libera al salir de la funcion.
+struct BusyGuard {
+    bool held = false;
+    bool acquire() {
+        bool expected = false;
+        held = g_busy.compare_exchange_strong(expected, true);
+        return held;
+    }
+    ~BusyGuard() {
+        if (held) g_busy.store(false);
+    }
+};
 static float g_feed_rate = DEFAULT_FEED_RATE;   // mm/min
 static int g_feed_override = 100;               // % (10..200)
 // Simulacion de sonda para pruebas sin hardware.
@@ -105,7 +119,8 @@ bool stepper_estop_triggered(void) {
     if (g_estop_sim) return true;
     if (cnf.estop_pin < 0) return false;
     int lv = gpio_hal_read_raw(cnf.estop_pin);
-    if (lv < 0) return false;
+    // Si no se puede leer la entrada, se trata como paro activado (fallo seguro).
+    if (lv < 0) return true;
     return cnf.estop_active_low ? (lv == 0) : (lv == 1);
 }
 
@@ -181,6 +196,12 @@ static void stepper_gpio_setup(void) {
         // Deshabilitado = nivel opuesto al nivel que habilita.
         gpio_hal_write(kEnPin[a], axis_en_level(a) ? false : true);
     }
+    // Entrada de paro de emergencia (si esta configurada).
+    if (cnf.estop_pin >= 0) {
+        gpio_hal_set_input(cnf.estop_pin, cnf.estop_active_low);
+        printf("Paro de emergencia: GPIO%d (%s)\n", cnf.estop_pin,
+               cnf.estop_active_low ? "activo-bajo" : "activo-alto");
+    }
 }
 
 void stepper_init(void) {
@@ -234,7 +255,8 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     int dir[3] = { 0, 0, 0 };
     bool clamped = false;
 
-    if (g_busy) {
+    BusyGuard busy;
+    if (!busy.acquire()) {
         printf("Stepper ocupado, movimiento ignorado\n");
         return false;
     }
@@ -350,7 +372,6 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     printf("Mover: dX=%.3f dY=%.3f dZ=%.3f mm | F=%.0f mm/min | %ld pasos\n",
            moved[0], moved[1], moved[2], effective_feed, max_steps);
 
-    g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
 
     long acc[3] = { 0, 0, 0 };
@@ -459,7 +480,6 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     if (elapsed_s > 1e-6) g_actual_feed = (float)(length_mm * 60.0 / elapsed_s);
     else g_actual_feed = effective_feed;
 
-    g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
 
     if (abort_hit) {
@@ -528,7 +548,8 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     }
     if (moving_axes != 1) res.axis = -1;
 
-    if (g_busy) {
+    BusyGuard busy;
+    if (!busy.acquire()) {
         printf("Stepper ocupado, movimiento ignorado\n");
         return res;
     }
@@ -582,7 +603,9 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     for (int a = 0; a < 3; a++) {
         if (dir[a] == 0) continue;
         bool min_t = false, max_t = false;
-        if (limits_axis_triggered(a, &min_t, &max_t)) {
+        limits_axis_triggered(a, &min_t, &max_t);
+        bool toward_active = (dir[a] > 0) ? max_t : min_t;
+        if (toward_active) {
             res.status = -1;
             res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
             probe_fill_position(&res);
@@ -604,7 +627,6 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     double interval_us = ((double)length_mm * 60.0 * 1.0e6) / ((double)effective_feed * (double)max_steps);
     if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
 
-    g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
     long acc[3] = { 0, 0, 0 };
     long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
@@ -633,7 +655,9 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
         for (int a = 0; a < 3; a++) {
             if (dir[a] == 0) continue;
             bool min_t = false, max_t = false;
-            if (limits_axis_triggered(a, &min_t, &max_t)) {
+            limits_axis_triggered(a, &min_t, &max_t);
+            bool toward_active = (dir[a] > 0) ? max_t : min_t;
+            if (toward_active) {
                 hit = true;
                 break;
             }
@@ -668,7 +692,6 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     res.status = result;
     res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
     probe_fill_position(&res);
-    g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
     const char* estado = result == -5 ? "CANCELADA"
                        : result == -4 ? "PARO DE EMERGENCIA"
@@ -686,7 +709,9 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     printf("Sonda: %s | eje=%s | pos=X%.3f Y%.3f Z%.3f | pasos=%ld,%ld,%ld | error=%s | t=%.3fs\n",
            estado, eje, res.pos[0], res.pos[1], res.pos[2],
            res.steps[0], res.steps[1], res.steps[2], err, res.elapsed_s);
-    stepper_set_enable(false);
+    // Mantener los motores habilitados tras el palpado; solo un paro de
+    // emergencia los libera.
+    if (result == -4) stepper_set_enable(false);
     return res;
 }
 
@@ -709,7 +734,9 @@ int stepper_probe_move_mm_ex(float dx, float dy, float dz, float feed_mm_min,
 bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
                          bool* error) {
     if (error) *error = false;
-    if (axis < 0 || axis > 2 || delta_mm == 0.0f || g_busy) return false;
+    if (axis < 0 || axis > 2 || delta_mm == 0.0f) return false;
+    BusyGuard busy;
+    if (!busy.acquire()) return false;
 
     long dsteps = lroundf(delta_mm * axis_steps_per_mm(axis));
     if (dsteps == 0) return false;
@@ -751,7 +778,6 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
     double spm = axis_steps_per_mm(axis);
     double vmax = (double)effective_feed / 60.0;
 
-    g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
     int dir_step = positive ? 1 : -1;
     int64_t next_tick_ns = gpio_hal_time_ns();
@@ -781,7 +807,6 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
     }
 
     update_position_from_steps();
-    g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
     if (stopped && error) *error = true;
     return !stopped;
@@ -793,7 +818,9 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
                                   float* moved_mm, bool* error) {
     if (moved_mm) *moved_mm = 0.0f;
     if (error) *error = false;
-    if (axis < 0 || axis > 2 || delta_mm == 0.0f || g_busy) return false;
+    if (axis < 0 || axis > 2 || delta_mm == 0.0f) return false;
+    BusyGuard busy;
+    if (!busy.acquire()) return false;
 
     float spm = axis_steps_per_mm(axis);
     long dsteps = lroundf(delta_mm * spm);
@@ -833,7 +860,6 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     int dir_step = positive ? 1 : -1;
     double vmax = (double)effective_feed / 60.0;
 
-    g_busy = true;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
     int64_t next_tick_ns = gpio_hal_time_ns();
 
@@ -863,7 +889,6 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     }
 
     update_position_from_steps();
-    g_busy = false;
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = false;
     if (moved_mm) *moved_mm = (float)(done * dir_step) / spm;
     return hit;
@@ -946,7 +971,7 @@ int stepper_get_feed_override(void) {
 }
 
 bool stepper_any_moving(void) {
-    return g_busy;
+    return g_busy.load();
 }
 
 void stepper_cleanup(void) {

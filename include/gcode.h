@@ -77,6 +77,13 @@ void gcode_set_serial_mode(bool enabled);
 void gcode_request_hold(bool hold);
 void gcode_request_stop(void);
 void gcode_soft_reset(void);
+// Alarma enclavada (final de carrera, estop o aborto en movimiento).
+// Mientras esta activa se rechaza el movimiento hasta $H o $X.
+bool gcode_in_alarm(void);
+int gcode_alarm_code(void);
+bool gcode_take_alarm_event(int* code);
+void gcode_alarm_set(int code);
+void gcode_clear_alarm(void);
 // Resultado del ultimo G38.x (mm). Devuelve true una sola vez por palpado.
 bool gcode_take_probe_result(float pos[3], bool* success);
 // Formatea modos modales: "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]"

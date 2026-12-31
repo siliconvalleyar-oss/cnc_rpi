@@ -147,6 +147,9 @@ static void show_status(void) {
     float wp[3];
     gcode_mpos_to_wpos(mp, wp);
     printf("\n--- ESTADO CNC ---\n");
+    if (gcode_in_alarm())
+        printf("ALARMA activa (codigo %d): haga HOME o $X para desbloquear.\n",
+               gcode_alarm_code());
     printf("Posicion maquina (MPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
     printf("Posicion trabajo (WPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", wp[0], wp[1], wp[2]);
     printf("Homing: %s\n", limits_are_all_homed() ? "completo" : "pendiente");
@@ -176,6 +179,7 @@ static void show_status(void) {
 static void action_home_all(void) {
     printf("Haciendo homing de todos los ejes...\n");
     bool ok = limits_home_all();
+    if (ok) gcode_clear_alarm();
     if (ok && cnf.zero_after_home) gcode_set_origin_after_home();
     sync_parser_to_stepper();
     if (ok)
@@ -199,6 +203,14 @@ static void action_home_axis(void) {
 }
 
 static void action_jog(void) {
+    if (gcode_in_alarm()) {
+        printf("ALARMA activa: haga HOME (opcion 2) o use $X desde ncSender.\n");
+        return;
+    }
+    if (cnf.require_homing && !limits_are_all_homed()) {
+        printf("Haga HOME primero (require_homing=1 en cnc.conf).\n");
+        return;
+    }
     CncPosition p = stepper_get_position();
     printf("Posicion actual: X=%.2f Y=%.2f Z=%.2f mm\n", p.x, p.y, p.z);
 
@@ -241,6 +253,14 @@ static void action_set_origin(void) {
 }
 
 static void action_goto_origin(void) {
+    if (gcode_in_alarm()) {
+        printf("ALARMA activa: haga HOME (opcion 2) o use $X desde ncSender.\n");
+        return;
+    }
+    if (cnf.require_homing && !limits_are_all_homed()) {
+        printf("Haga HOME primero (require_homing=1 en cnc.conf).\n");
+        return;
+    }
     CncPosition p = stepper_get_position();
     float o[3];
     gcode_get_wco(o);   // posicion de maquina donde esta el cero de trabajo

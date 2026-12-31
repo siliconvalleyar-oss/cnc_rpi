@@ -322,6 +322,7 @@ int main(int argc, char* argv[]) {
     // Register signal handlers for clean shutdown
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
+    signal(SIGPIPE, SIG_IGN);   // un cliente TCP que se desconecta no debe cerrar la app
 
     if (app_single_instance_lock() != 0) {
         printf("Ya hay otra instancia de App en ejecucion. Saliendo.\n");
