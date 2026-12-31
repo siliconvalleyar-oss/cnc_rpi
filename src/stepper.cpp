@@ -25,20 +25,8 @@ static CncPosition g_position = { 0.0f, 0.0f, 0.0f }; // Posicion en mm (derivad
 static std::atomic<float> g_live[3] = { std::atomic<float>(0.0f), std::atomic<float>(0.0f), std::atomic<float>(0.0f) };
 static bool g_enabled[3] = { false, false, false };
 static std::atomic<bool> g_busy{false};
-
-// Toma g_busy de forma atomica para que dos hilos (menu y ncSender) no
-// generen pulsos a la vez. Libera al salir de la funcion.
-struct BusyGuard {
-    bool held = false;
-    bool acquire() {
-        bool expected = false;
-        held = g_busy.compare_exchange_strong(expected, true);
-        return held;
-    }
-    ~BusyGuard() {
-        if (held) g_busy.store(false);
-    }
-};
+static std::atomic<int> g_alarm{0};
+static std::atomic<int> g_reject{0};
 static float g_feed_rate = DEFAULT_FEED_RATE;   // mm/min
 static int g_feed_override = 100;               // % (10..200)
 // Simulacion de sonda para pruebas sin hardware.
@@ -60,11 +48,26 @@ static CncStepperState g_stepper = {
     false, false, false
 };
 
+// Reserva atomica de los motores: un solo movimiento a la vez.
+struct MotionClaim {
+    bool ok;
+    MotionClaim() : ok(!g_busy.exchange(true)) {}
+    ~MotionClaim() { if (ok) g_busy = false; }
+};
+
 static float axis_steps_per_mm(int axis) {
     switch (axis) {
         case 0: return cnf.x_steps_per_mm;
         case 1: return cnf.y_steps_per_mm;
         default: return cnf.z_steps_per_mm;
+    }
+}
+
+static float axis_max_rate(int axis) {
+    switch (axis) {
+        case 0: return cnf.x_max_rate;
+        case 1: return cnf.y_max_rate;
+        default: return cnf.z_max_rate;
     }
 }
 
@@ -75,6 +78,8 @@ static float axis_accel(int axis) {
         default: return cnf.z_accel;
     }
 }
+
+static void write_enable(bool enabled);
 
 static void publish_live_position(void) {
     g_live[0].store(g_position.x, std::memory_order_relaxed);
@@ -119,14 +124,24 @@ bool stepper_estop_triggered(void) {
     if (g_estop_sim) return true;
     if (cnf.estop_pin < 0) return false;
     int lv = gpio_hal_read_raw(cnf.estop_pin);
-    // Si no se puede leer la entrada, se trata como paro activado (fallo seguro).
-    if (lv < 0) return true;
+    if (lv < 0) return true;   // no se puede leer: fallo seguro
     return cnf.estop_active_low ? (lv == 0) : (lv == 1);
 }
 
 void stepper_estop_sim_set(bool triggered) {
     g_estop_sim = triggered;
 }
+
+void stepper_alarm_set(int code) {
+    int none = 0;
+    g_alarm.compare_exchange_strong(none, code);
+}
+void stepper_alarm_clear(void) { g_alarm = 0; }
+int stepper_alarm_code(void) {
+    if (stepper_estop_triggered()) stepper_alarm_set(ALARM_ESTOP);
+    return g_alarm.load();
+}
+int stepper_take_reject(void) { return g_reject.exchange(0); }
 
 void stepper_request_stop(void) { g_stop_req = true; }
 void stepper_clear_stop_request(void) { g_stop_req = false; }
@@ -196,19 +211,15 @@ static void stepper_gpio_setup(void) {
         // Deshabilitado = nivel opuesto al nivel que habilita.
         gpio_hal_write(kEnPin[a], axis_en_level(a) ? false : true);
     }
-    // Entrada de paro de emergencia (si esta configurada).
-    if (cnf.estop_pin >= 0) {
+    if (cnf.estop_pin >= 0)
         gpio_hal_set_input(cnf.estop_pin, cnf.estop_active_low);
-        printf("Paro de emergencia: GPIO%d (%s)\n", cnf.estop_pin,
-               cnf.estop_active_low ? "activo-bajo" : "activo-alto");
-    }
 }
 
 void stepper_init(void) {
     gpio_hal_realtime_thread();
     stepper_gpio_setup();
     g_enabled[0] = g_enabled[1] = g_enabled[2] = false;
-    stepper_set_enable(false);
+    g_alarm = cnf.require_homing ? ALARM_HOMING_REQUIRED : ALARM_NONE;
     g_steps[0] = g_steps[1] = g_steps[2] = 0;
     g_position.x = g_position.y = g_position.z = 0.0f;
     publish_live_position();
@@ -255,9 +266,16 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     int dir[3] = { 0, 0, 0 };
     bool clamped = false;
 
-    BusyGuard busy;
-    if (!busy.acquire()) {
-        printf("Stepper ocupado, movimiento ignorado\n");
+    MotionClaim claim;
+    if (!claim.ok || stepper_alarm_code()) {
+        g_reject = 9;
+        printf("Movimiento rechazado: %s\n", claim.ok ? "alarma activa ($H o $X)" : "motores ocupados");
+        return false;
+    }
+    if (cnf.require_homing && !limits_are_all_homed()) {
+        stepper_alarm_set(ALARM_HOMING_REQUIRED);
+        g_reject = 9;
+        printf("Movimiento rechazado: haga HOME primero\n");
         return false;
     }
 
@@ -274,10 +292,14 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         if (delta[a] == 0.0f) continue;
 
         target_mm[a] += (double)delta[a];
-        double min_mm = axis_min_pos(a);
-        double max_mm = axis_max_pos(a);
-        if (target_mm[a] < min_mm) { target_mm[a] = min_mm; clamped = true; }
-        if (target_mm[a] > max_mm) { target_mm[a] = max_mm; clamped = true; }
+        // Limites blandos: solo con el eje referenciado. Se rechaza, no se recorta.
+        if (cnf.soft_limits && limits_axis_homed(a)) {
+            double min_mm = axis_min_pos(a);
+            double max_mm = axis_max_pos(a);
+            if (target_mm[a] < min_mm - 0.01 || target_mm[a] > max_mm + 0.01) clamped = true;
+            if (target_mm[a] < min_mm) target_mm[a] = min_mm;
+            if (target_mm[a] > max_mm) target_mm[a] = max_mm;
+        }
 
         long target_steps = (long)llround(target_mm[a] * (double)axis_steps_per_mm(a));
         dsteps[a] = target_steps - g_steps[a];
@@ -285,7 +307,9 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     }
 
     if (clamped) {
-        printf("Aviso: movimiento limitado al recorrido maximo de la maquina\n");
+        g_reject = 15;
+        printf("Movimiento rechazado: fuera del recorrido de la maquina\n");
+        return false;
     }
 
     long max_steps = 0;
@@ -306,7 +330,7 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     // Verificar paro de emergencia y finales ANTES de habilitar motores o
     // fijar direcciones: ningun motor se mueve si hay un final activo.
     if (stepper_estop_triggered()) {
-        stepper_set_enable(false);
+        stepper_release();
         printf("*** PARO DE EMERGENCIA: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
                g_position.x, g_position.y, g_position.z);
         return false;
@@ -320,6 +344,8 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         // homing). Asi un eje posado en su final puede salir en sentido libre.
         bool toward_active = (dir[a] > 0) ? max_t : min_t;
         if (toward_active) {
+            stepper_alarm_set(ALARM_HARD_LIMIT);
+            g_reject = 9;
             static const char* names[3] = { "X", "Y", "Z" };
             printf("*** FIN DE CARRERA %c%s activo: movimiento cancelado en X=%.3f Y=%.3f Z=%.3f\n",
                    names[a][0], dir[a] > 0 ? "+" : "-",
@@ -356,7 +382,13 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
     // La velocidad se calcula por tick segun la distancia recorrida y la que
     // falta. La aceleracion efectiva es la menor de los ejes que se mueven.
     const double step_len = (double)length_mm / (double)max_steps;   // mm por tick
-    const double v_target = (double)effective_feed / 60.0;           // mm/s
+    double v_limit = 1.0e9;   // maxima velocidad del vector segun cada eje
+    for (int a = 0; a < 3; a++) {
+        if (dir[a] == 0) continue;
+        double v = axis_max_rate(a) / 60.0 * length_mm / fabs(moved[a]);
+        if (v < v_limit) v_limit = v;
+    }
+    double v_target = fmin((double)effective_feed / 60.0, v_limit);  // mm/s
     double v_start = (double)cnf.start_speed / 60.0;                 // mm/s
     if (v_start <= 0.0) v_start = v_target;
     if (v_start > v_target) v_start = v_target;
@@ -397,7 +429,8 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
             next_tick_ns = gpio_hal_time_ns();
         }
         // Cancelacion (reset/stop serial), paro de emergencia y finales.
-        if (g_stop_req) { abort_hit = true; break; }
+        // Stop/reset: primero frena con rampa y luego corta.
+        if (g_stop_req && v_prev <= v_start + 1e-6) { abort_hit = true; break; }
         if (stepper_estop_triggered()) { estop_hit = true; break; }
         for (int a = 0; a < 3; a++) {
             if (dir[a] == 0) continue;
@@ -415,13 +448,19 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
 
         // Velocidad permitida en este tick (rampa de aceleracion y frenado).
         double rem = (double)(max_steps - tick) * step_len;
+        // Override en vivo.
+        v_target = fmin((double)feed_mm_min * g_feed_override / 100.0 / 60.0, v_limit);
         double v = v_target;
+        if (v_prev > v) {      // bajar de velocidad sin escalon
+            double d2 = v_prev * v_prev - 2.0 * accel * step_len;
+            if (d2 > v * v) v = sqrt(d2);
+        }
         double v_acc = v_prev > 0.0 ? sqrt(v_prev * v_prev + 2.0 * accel * step_len)
                                     : v_start;
         double v_dec = sqrt(v_start * v_start + 2.0 * accel * rem);
         if (v_acc < v) v = v_acc;
         if (v_dec < v) v = v_dec;
-        if (g_hold_req && v_prev > 0.0) {   // frenar para la pausa
+        if ((g_hold_req || g_stop_req) && v_prev > 0.0) {   // frenar
             double v2 = v_prev * v_prev - 2.0 * accel * step_len;
             double v_hold = v2 > 0.0 ? sqrt(v2) : 0.0;
             if (v_hold < v) v = v_hold;
@@ -488,12 +527,14 @@ bool stepper_move_linear_mm(float dx, float dy, float dz, float feed_mm_min) {
         return false;
     }
     if (estop_hit) {
-        stepper_set_enable(false);
+        stepper_alarm_set(ALARM_ESTOP);
+        stepper_release();
         printf("*** PARO DE EMERGENCIA: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
                g_position.x, g_position.y, g_position.z);
         return false;
     }
     if (limit_hit) {
+        stepper_alarm_set(ALARM_HARD_LIMIT);
         static const char* names[3] = { "X", "Y", "Z" };
         printf("*** FIN DE CARRERA %c%s: movimiento detenido en X=%.3f Y=%.3f Z=%.3f\n",
                names[limit_axis][0], limit_side > 0 ? "+" : "-",
@@ -548,9 +589,10 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     }
     if (moving_axes != 1) res.axis = -1;
 
-    BusyGuard busy;
-    if (!busy.acquire()) {
-        printf("Stepper ocupado, movimiento ignorado\n");
+    MotionClaim claim;
+    if (!claim.ok || stepper_alarm_code()) {
+        g_reject = 9;
+        printf("Sonda rechazada: %s\n", claim.ok ? "alarma activa" : "motores ocupados");
         return res;
     }
     if (cnf.probe_pin < 0 && !g_probe_sim_enabled) {
@@ -569,10 +611,12 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
             case 1: target_mm = g_position.y + delta[a]; break;
             default: target_mm = g_position.z + delta[a]; break;
         }
-        float min_mm = axis_min_pos(a);
-        float max_mm = axis_max_pos(a);
-        if (target_mm < min_mm) target_mm = min_mm;
-        if (target_mm > max_mm) target_mm = max_mm;
+        if (cnf.soft_limits && limits_axis_homed(a)) {
+            float min_mm = axis_min_pos(a);
+            float max_mm = axis_max_pos(a);
+            if (target_mm < min_mm) target_mm = min_mm;
+            if (target_mm > max_mm) target_mm = max_mm;
+        }
         long target_steps = lroundf(target_mm * axis_steps_per_mm(a));
         dsteps[a] = target_steps - g_steps[a];
         dir[a] = (dsteps[a] > 0) ? 1 : ((dsteps[a] < 0) ? -1 : 0);
@@ -592,7 +636,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
 
     // Verificar estop y finales antes de habilitar motores o emitir pasos.
     if (stepper_estop_triggered()) {
-        stepper_set_enable(false);
+        stepper_release();
         res.status = -4;
         res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
         probe_fill_position(&res);
@@ -604,8 +648,8 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
         if (dir[a] == 0) continue;
         bool min_t = false, max_t = false;
         limits_axis_triggered(a, &min_t, &max_t);
-        bool toward_active = (dir[a] > 0) ? max_t : min_t;
-        if (toward_active) {
+        if (dir[a] > 0 ? max_t : min_t) {
+            stepper_alarm_set(ALARM_HARD_LIMIT);
             res.status = -1;
             res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
             probe_fill_position(&res);
@@ -628,6 +672,11 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     if (interval_us < (double)(STEP_PULSE_US + 5)) interval_us = (double)(STEP_PULSE_US + 5);
 
     g_stepper.x_busy = g_stepper.y_busy = g_stepper.z_busy = true;
+    const double step_len = (double)length_mm / (double)max_steps;
+    const double vmax = step_len / (interval_us * 1.0e-6);
+    double probe_accel = 1.0e9;
+    for (int a = 0; a < 3; a++)
+        if (dir[a] != 0 && axis_accel(a) < probe_accel) probe_accel = axis_accel(a);
     long acc[3] = { 0, 0, 0 };
     long abs_d[3] = { labs(dsteps[0]), labs(dsteps[1]), labs(dsteps[2]) };
     int result = 0;
@@ -656,8 +705,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
             if (dir[a] == 0) continue;
             bool min_t = false, max_t = false;
             limits_axis_triggered(a, &min_t, &max_t);
-            bool toward_active = (dir[a] > 0) ? max_t : min_t;
-            if (toward_active) {
+            if (dir[a] > 0 ? max_t : min_t) {
                 hit = true;
                 break;
             }
@@ -686,8 +734,13 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
         }
         if (g_probe_sim_enabled) g_probe_sim_count++;
         update_position_from_steps();
-        wait_next_tick(&next_tick_ns, interval_us);
+        // Rampa de arranque de la sonda.
+        double v0 = (double)cnf.start_speed / 60.0;
+        double v = fmin(vmax, sqrt(v0 * v0 + 2.0 * probe_accel * tick * step_len));
+        wait_next_tick(&next_tick_ns, step_len / v * 1.0e6);
     }
+    if (result == -1) stepper_alarm_set(ALARM_HARD_LIMIT);
+    if (result == -4) { stepper_alarm_set(ALARM_ESTOP); stepper_release(); }
 
     res.status = result;
     res.elapsed_s = (double)(gpio_hal_time_ns() - start_ns) / 1.0e9;
@@ -709,9 +762,7 @@ ProbeResult stepper_probe_move_result(float dx, float dy, float dz,
     printf("Sonda: %s | eje=%s | pos=X%.3f Y%.3f Z%.3f | pasos=%ld,%ld,%ld | error=%s | t=%.3fs\n",
            estado, eje, res.pos[0], res.pos[1], res.pos[2],
            res.steps[0], res.steps[1], res.steps[2], err, res.elapsed_s);
-    // Mantener los motores habilitados tras el palpado; solo un paro de
-    // emergencia los libera.
-    if (result == -4) stepper_set_enable(false);
+    // Los motores quedan habilitados tras el palpado.
     return res;
 }
 
@@ -735,14 +786,14 @@ bool stepper_move_raw_mm(int axis, float delta_mm, float feed_mm_min,
                          bool* error) {
     if (error) *error = false;
     if (axis < 0 || axis > 2 || delta_mm == 0.0f) return false;
-    BusyGuard busy;
-    if (!busy.acquire()) return false;
+    MotionClaim claim;
+    if (!claim.ok) { if (error) *error = true; return false; }
 
     long dsteps = lroundf(delta_mm * axis_steps_per_mm(axis));
     if (dsteps == 0) return false;
 
     if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
-    float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
+    float effective_feed = feed_mm_min;   // el override no afecta al homing
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
 
     bool positive = (dsteps > 0);
@@ -819,15 +870,15 @@ bool stepper_move_raw_until_limit(int axis, float delta_mm, float feed_mm_min,
     if (moved_mm) *moved_mm = 0.0f;
     if (error) *error = false;
     if (axis < 0 || axis > 2 || delta_mm == 0.0f) return false;
-    BusyGuard busy;
-    if (!busy.acquire()) return false;
+    MotionClaim claim;
+    if (!claim.ok) { if (error) *error = true; return false; }
 
     float spm = axis_steps_per_mm(axis);
     long dsteps = lroundf(delta_mm * spm);
     if (dsteps == 0) return false;
 
     if (feed_mm_min <= 0.0f) feed_mm_min = g_feed_rate;
-    float effective_feed = feed_mm_min * ((float)g_feed_override / 100.0f);
+    float effective_feed = feed_mm_min;   // el override no afecta al homing
     if (effective_feed <= 0.0f) effective_feed = DEFAULT_FEED_RATE;
 
     bool positive = (dsteps > 0);
@@ -933,7 +984,7 @@ void stepper_wake(void) {
     stepper_set_enable(true);
 }
 
-void stepper_set_enable(bool enabled) {
+static void write_enable(bool enabled) {
     // Nivel configurable por eje (por defecto TB6600 activo-bajo: LOW = habilitado).
     for (int a = 0; a < 3; a++) {
         bool level = enabled ? (axis_en_level(a) != 0) : (axis_en_level(a) == 0);
@@ -943,6 +994,17 @@ void stepper_set_enable(bool enabled) {
     g_stepper.x_enabled = enabled;
     g_stepper.y_enabled = enabled;
     g_stepper.z_enabled = enabled;
+}
+
+void stepper_set_enable(bool enabled) {
+    // Los motores quedan sujetando entre lineas y movimientos: para soltarlos
+    // hay que llamar a stepper_release().
+    if (enabled) write_enable(true);
+}
+
+void stepper_release(void) {
+    write_enable(false);
+    limits_invalidate_homing();   // sin sujecion la posicion deja de ser fiable
 }
 
 void stepper_set_speed_mm_min(float speed_x, float speed_y, float speed_z) {
@@ -971,11 +1033,11 @@ int stepper_get_feed_override(void) {
 }
 
 bool stepper_any_moving(void) {
-    return g_busy.load();
+    return g_busy;
 }
 
 void stepper_cleanup(void) {
-    stepper_set_enable(false);
+    stepper_release();
     for (int a = 0; a < 3; a++) {
         gpio_hal_write(kStepPin[a], false);
         gpio_hal_write(kDirPin[a], false);

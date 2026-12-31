@@ -76,6 +76,8 @@ std::atomic<bool> g_homing{false};
 std::atomic<bool> g_jog_active{false};
 std::atomic<bool> g_jog_cancel{false};
 std::atomic<bool> g_report_inch{false};
+std::atomic<int> g_pause{0};        // 0 nada, 1 M0/M1, 2 cambio de herramienta
+std::atomic<int> g_alarm_sent{0};   // ultima alarma ya avisada
 
 std::mutex g_qmu;
 std::condition_variable g_qcv;
@@ -119,7 +121,9 @@ void build_status(std::string& out) {
 
     const char* st = "Idle";
     if (g_homing.load()) st = "Home";
-    else if (gcode_in_alarm() || stepper_estop_triggered()) st = "Alarm";
+    else if (stepper_alarm_code()) st = "Alarm";
+    else if (g_pause.load() == 2) st = "Tool";
+    else if (g_pause.load() == 1) st = "Hold:0";
     else if (g_hold.load() || pr.paused) st = "Hold";
     else if (g_jog_active.load()) st = "Jog";
     else if (pr.running || stepper_any_moving()) st = "Run";
@@ -169,8 +173,8 @@ void send_settings(const std::shared_ptr<Conn>& c) {
     char b[128];
     const int fixed[][2] = {
         {0, 5}, {1, 255}, {2, 0},
-        {10, 1}, {21, 0}, {22, 1},
-        {24, 250}, {25, 1000}, {26, 25}, {27, 5},
+        {10, 1}, {21, 1}, {22, 1},
+        {24, 250}, {25, 1000}, {26, 0},
         {30, 1000}, {31, 0}, {32, 0}
     };
     for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
@@ -204,9 +208,10 @@ void send_settings(const std::shared_ptr<Conn>& c) {
     snprintf(b, sizeof b, "$100=%.3f\r\n$101=%.3f\r\n$102=%.3f\r\n",
              cnf.x_steps_per_mm, cnf.y_steps_per_mm, cnf.z_steps_per_mm);
     s += b;
-    float maxrate = cnf.default_feed > 0 ? cnf.default_feed : DEFAULT_FEED_RATE;
+    snprintf(b, sizeof b, "$27=%.3f\r\n", cnf.x_pulloff);
+    s += b;
     snprintf(b, sizeof b, "$110=%.0f\r\n$111=%.0f\r\n$112=%.0f\r\n",
-             maxrate, maxrate, maxrate);
+             cnf.x_max_rate, cnf.y_max_rate, cnf.z_max_rate);
     s += b;
     snprintf(b, sizeof b, "$120=%.0f\r\n$121=%.0f\r\n$122=%.0f\r\n",
              cnf.x_accel, cnf.y_accel, cnf.z_accel);
@@ -224,8 +229,27 @@ bool is_jog_line(const std::string& line) {
     return line[0] == '$' && toupper((unsigned char)line[1]) == 'J' && line[2] == '=';
 }
 
+// Si hay una alarma nueva: avisa, apaga husillo/refrigerante y devuelve true.
+bool report_alarm(const std::shared_ptr<Conn>& c) {
+    int code = stepper_alarm_code();
+    if (!code) { g_alarm_sent = 0; return false; }
+    if (g_alarm_sent.exchange(code) == code) return false;
+    g_pause = 0;
+    // Si el menu esta ejecutando un archivo, el propio interprete ya apago
+    // las salidas y detuvo el archivo: no tocar su estado desde este hilo.
+    GcodeProgress pr = gcode_parser_get_progress();
+    if (!pr.running) gcode_soft_reset();
+    if (c) {
+        char b[24];
+        snprintf(b, sizeof b, "ALARM:%d\r\n", code);
+        c->send(b);
+    }
+    return true;
+}
+
 void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
     g_jog_cancel = false;
+    if (stepper_alarm_code()) { c->send("error:9\r\n"); return; }
     // G90/G91 y G20/G21: en $J solo valen para este jog. Por defecto el jog
     // es relativo en mm (G91/G21), como en GRBL: ncSender envia $J=Y-5 F200
     // sin G91 y no debe heredar el modo modal del interprete.
@@ -258,11 +282,6 @@ void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
             default: c->send("error:16\r\n"); return;
         }
     }
-    if (gcode_in_alarm()) { c->send("error:9\r\n"); return; }
-    if (cnf.require_homing && !limits_are_all_homed()) {
-        c->send("error:9\r\n");
-        return;
-    }
     const double unit = inches ? 25.4 : 1.0;
     feed = feed > 0.0 ? feed * unit : cnf.default_feed;
 
@@ -284,16 +303,16 @@ void handle_jog(const std::shared_ptr<Conn>& c, const std::string& line) {
     bool ok = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, (float)feed);
     g_jog_active = false;
     gcode_sync_position();
-    if (stepper_stop_requested()) {
-        if (g_jog_cancel.exchange(false)) {
-            // Cancelacion de jog (0x85): GRBL responde ok al jog cancelado.
-            stepper_clear_stop_request();
-            c->send("ok\r\n");
-        }
+    const int rej = stepper_take_reject();
+    if (g_jog_cancel.exchange(false)) {
+        // Cancelacion de jog (0x85): GRBL responde ok al jog cancelado.
+        stepper_clear_stop_request();
+        c->send("ok\r\n");
         return;
     }
+    if (report_alarm(c) || stepper_stop_requested()) return;
     if (ok) c->send("ok\r\n");
-    else c->send("error:1\r\n");
+    else c->send(rej == 15 ? "error:15\r\n" : "error:9\r\n");
 }
 
 void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
@@ -322,19 +341,14 @@ void handle_homing(const std::shared_ptr<Conn>& c, const std::string& line) {
             if (mask & (1 << a)) ok = limits_homming_axis(a);
         }
     }
-    if (ok) {
-        gcode_clear_alarm();
-        if (all && cnf.zero_after_home) gcode_set_origin_after_home();
-    } else {
-        gcode_alarm_set(6);
-    }
+    if (ok && all && cnf.zero_after_home) gcode_set_origin_after_home();
     gcode_sync_position();
     g_homing = false;
+    g_alarm_sent = 0;
     if (!ok) {
-        int ac = 0;
-        gcode_take_alarm_event(&ac);
         c->send("[MSG:Homing failed]\r\n");
-        c->send("ALARM:6\r\n");
+        report_alarm(c);
+        return;
     }
     if (stepper_stop_requested()) return;
     c->send(ok ? "ok\r\n" : "error:1\r\n");
@@ -394,7 +408,7 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
     if (line == "$I") {
         c->send("[VER:1.1h.20190825:]\r\n");
         c->send("[OPT:V,15,128]\r\n");
-        c->send("[NEWOPT:ENUMS,RT+,HOME,ES,REBOOT,EXPR,TC,SED,RTC,ETH,YM]\r\n");
+        c->send("[NEWOPT:ENUMS,RT+,HOME,ES]\r\n");
         c->send("[AXS:3:XYZ]\r\n");
         c->send("[FIRMWARE:grblHAL]\r\n");
         c->send("ok\r\n");
@@ -441,16 +455,16 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
         c->send("ok\r\n");
         return;
     }
-    if (line == "$X") {
-        gcode_clear_alarm();
-        stepper_clear_stop_request();
-        c->send("[MSG:Caution: Unlocked]\r\n");
+    if (line == "$SLP") {
+        stepper_release();
         c->send("ok\r\n");
         return;
     }
-    if (line == "$SLP") {
-        stepper_set_enable(false);
-        limits_invalidate_homing();
+    if (line == "$X") {
+        if (stepper_estop_triggered()) { c->send("error:9\r\n"); return; }
+        stepper_alarm_clear();
+        g_alarm_sent = 0;
+        c->send("[MSG:Caution: Unlocked]\r\n");
         c->send("ok\r\n");
         return;
     }
@@ -504,6 +518,7 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
         cnf.y_home_dir = (v & 2) ? -1 : 1;
         cnf.z_home_dir = (v & 4) ? -1 : 1;
         limits_init();
+        limits_invalidate_homing();
         c->send("ok\r\n");
         return;
     }
@@ -563,9 +578,9 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
             case 100: if (v > 0) cnf.x_steps_per_mm = (float)v; break;
             case 101: if (v > 0) cnf.y_steps_per_mm = (float)v; break;
             case 102: if (v > 0) cnf.z_steps_per_mm = (float)v; break;
-            case 110: case 111: case 112:
-                if (v > 0) cnf.default_feed = (float)v;
-                break;
+            case 110: if (v > 0) cnf.x_max_rate = (float)v; break;
+            case 111: if (v > 0) cnf.y_max_rate = (float)v; break;
+            case 112: if (v > 0) cnf.z_max_rate = (float)v; break;
             case 120: if (v > 0) cnf.x_accel = (float)v; break;
             case 121: if (v > 0) cnf.y_accel = (float)v; break;
             case 122: if (v > 0) cnf.z_accel = (float)v; break;
@@ -574,6 +589,9 @@ void handle_dollar(const std::shared_ptr<Conn>& c, const std::string& line) {
             case 132: if (v > 0) cnf.z_max_travel = (float)v; break;
             default: break;
         }
+        // Cambiar pasos/mm o recorridos obliga a referenciar de nuevo.
+        if ((id >= 100 && id <= 102) || (id >= 130 && id <= 132))
+            limits_invalidate_homing();
         if (id >= 100 && id <= 102) {
             // Mantener la posicion en mm al cambiar pasos/mm.
             CncPosition p = stepper_get_position();
@@ -628,6 +646,10 @@ void jog_cancel(const std::shared_ptr<Conn>& c) {
 void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
                           std::string& line) {
     if (b == 0x18) {
+        // Reset con la maquina en marcha: la posicion queda en duda.
+        if (stepper_any_moving() && !g_jog_active.load())
+            stepper_alarm_set(ALARM_ABORT_MOTION);
+        g_pause = 0;
         line.clear();
         g_hold = false;
         gcode_request_stop();
@@ -643,7 +665,8 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
             g_hold = true;
             gcode_request_hold(true);
         }
-    } else if (b == '~') {
+    } else if (b == '~' || b == 0x81) {
+        g_pause = 0;
         g_hold = false;
         gcode_request_hold(false);
     } else if (b == 0x85) {
@@ -676,12 +699,6 @@ void handle_realtime_byte(const std::shared_ptr<Conn>& c, unsigned char b,
     }
 }
 
-// Bytes de tiempo real GRBL/grblHAL que nunca forman parte de una linea.
-bool is_realtime_byte(unsigned char b) {
-    return b == 0x18 || b == '?' || b == '!' || b == '~' || b == 0x84 ||
-           (b >= 0x85 && b <= 0x9E) || b == 0xA0 || b == 0xA1;
-}
-
 void connection_reader(std::shared_ptr<Conn> c) {
     gpio_hal_normal_thread();
     std::string line;
@@ -712,7 +729,9 @@ void connection_reader(std::shared_ptr<Conn> c) {
         }
         for (ssize_t i = 0; i < n; i++) {
             unsigned char b = buf[i];
-            if (is_realtime_byte(b)) {
+            // Todo byte >= 0x80 es de tiempo real (los no usados se descartan)
+            // y nunca debe entrar en la linea.
+            if (b == 0x18 || b == '?' || b == '!' || b == '~' || b >= 0x80) {
                 handle_realtime_byte(c, b, line);
                 continue;
             }
@@ -741,6 +760,9 @@ void connection_reader(std::shared_ptr<Conn> c) {
         // un reset (hold y salidas off).
         GcodeProgress pr = gcode_parser_get_progress();
         if (!pr.running) {
+            if (stepper_any_moving() && !g_jog_active.load())
+                stepper_alarm_set(ALARM_ABORT_MOTION);
+            g_pause = 0;
             gcode_request_stop();
             stepper_request_stop();
             enqueue(c, "", true);
@@ -750,24 +772,71 @@ void connection_reader(std::shared_ptr<Conn> c) {
 
 // ---------------------- ejecutor de comandos ----------------------------------
 
+// Numeros de las palabras M de una linea (sin comentarios).
+std::vector<int> m_words(const std::string& line) {
+    std::vector<int> out;
+    bool par = false;
+    for (size_t i = 0; i < line.size(); i++) {
+        char ch = line[i];
+        if (par) { if (ch == ')') par = false; continue; }
+        if (ch == '(') { par = true; continue; }
+        if (ch == ';') break;
+        if (toupper((unsigned char)ch) != 'M') continue;
+        char* end = NULL;
+        double v = strtod(line.c_str() + i + 1, &end);
+        if (end != line.c_str() + i + 1) out.push_back((int)(v + 0.5));
+    }
+    return out;
+}
+
+// Espera a ~ (Cycle Start). Mientras tanto se atienden jog y consultas $,
+// para poder cambiar la herramienta y medir.
+void wait_cycle_start() {
+    while (g_pause.load() && g_running.load() && !stepper_stop_requested() &&
+           !stepper_alarm_code()) {
+        Cmd cmd;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> lk(g_qmu);
+            for (auto it = g_q.begin(); it != g_q.end(); ++it) {
+                std::string l = trim_ws(it->line);
+                if (!it->reset && l.size() > 1 && l[0] == '$' && l[1] != 'H') {
+                    cmd = *it;
+                    g_q.erase(it);
+                    have = true;
+                    break;
+                }
+            }
+        }
+        if (have && cmd.conn) handle_dollar(cmd.conn, trim_ws(cmd.line));
+        else gpio_hal_delay_ms(10);
+    }
+}
+
 void exec_loop() {
     // Las ordenes de ncSender mueven los motores desde este hilo: usar la
     // misma prioridad de tiempo real que el hilo del menu para evitar pausas
     // de pasos por tareas de red, pantalla u otras.
     gpio_hal_realtime_thread();
+    std::shared_ptr<Conn> last;   // destino de las alarmas en reposo
     for (;;) {
         Cmd cmd;
         {
             std::unique_lock<std::mutex> lk(g_qmu);
-            g_qcv.wait(lk, [] { return !g_q.empty() || !g_running.load(); });
+            g_qcv.wait_for(lk, std::chrono::milliseconds(50),
+                           [] { return !g_q.empty() || !g_running.load(); });
             if (g_q.empty()) {
                 if (!g_running.load()) break;
+                lk.unlock();
+                report_alarm(last);   // p.ej. paro de emergencia en reposo
                 continue;
             }
             cmd = std::move(g_q.front());
             g_q.pop_front();
         }
         if (!cmd.conn) continue;
+        last = cmd.conn;
+        if (g_jog_cancel.exchange(false)) stepper_clear_stop_request();
 
         if (cmd.reset) {
             stepper_clear_stop_request();
@@ -775,13 +844,11 @@ void exec_loop() {
             g_homing = false;
             g_hold = false;
             gcode_request_hold(false);
-            int ac = 0;
-            bool alarm_new = gcode_take_alarm_event(&ac);
+            stepper_take_reject();
             cmd.conn->send(kGreeting);
-            if (alarm_new) {
-                char b[32];
-                snprintf(b, sizeof b, "ALARM:%d\r\n", ac);
-                cmd.conn->send(b);
+            if (stepper_alarm_code()) {
+                g_alarm_sent = stepper_alarm_code();
+                cmd.conn->send("[MSG:'$H'|'$X' to unlock]\r\n");
             }
             continue;
         }
@@ -801,30 +868,17 @@ void exec_loop() {
             handle_dollar(cmd.conn, line);
             continue;
         }
-        if (gcode_in_alarm()) {
+
+        if (stepper_alarm_code()) {
+            report_alarm(cmd.conn);
             cmd.conn->send("error:9\r\n");
             continue;
         }
 
+        stepper_take_reject();
         gcode_set_serial_mode(true);
         bool ok = gcode_exec_line(line.c_str());
         gcode_set_serial_mode(false);
-        int acode = 0;
-        bool alarm_new = gcode_take_alarm_event(&acode);
-        if (alarm_new) {
-            // Vaciar la cola salvo las ordenes de reset pendientes.
-            {
-                std::lock_guard<std::mutex> lk(g_qmu);
-                for (auto it = g_q.begin(); it != g_q.end(); ) {
-                    if (it->reset) ++it;
-                    else it = g_q.erase(it);
-                }
-            }
-            char b[32];
-            snprintf(b, sizeof b, "ALARM:%d\r\n", acode);
-            cmd.conn->send(b);
-            continue;
-        }
         float prb[3];
         bool prb_ok = false;
         if (gcode_take_probe_result(prb, &prb_ok)) {
@@ -834,7 +888,25 @@ void exec_loop() {
                      prb[0] * k, prb[1] * k, prb[2] * k, prb_ok ? 1 : 0);
             cmd.conn->send(b);
         }
-        if (stepper_stop_requested()) continue;
+        const int rej = stepper_take_reject();
+        if (report_alarm(cmd.conn) || stepper_stop_requested()) continue;
+        if (rej) {
+            cmd.conn->send(rej == 15 ? "error:15\r\n" : "error:9\r\n");
+            continue;
+        }
+        if (ok) {
+            for (int m : m_words(line)) {
+                if (m == 0 || m == 1) g_pause = 1;
+                if (m == 6) g_pause = 2;
+                if (m == 18 || m == 84) stepper_release();
+            }
+            if (g_pause.load()) {
+                cmd.conn->send("[MSG:Pause - press Cycle Start to continue]\r\n");
+                wait_cycle_start();
+                g_pause = 0;
+                if (report_alarm(cmd.conn) || stepper_stop_requested()) continue;
+            }
+        }
         cmd.conn->send(ok ? "ok\r\n" : "error:20\r\n");
     }
 }

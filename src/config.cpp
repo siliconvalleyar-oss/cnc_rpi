@@ -40,6 +40,9 @@ void config_set_defaults(CncConfig* c) {
     c->x_accel = 300.0f;         // mm/s^2
     c->y_accel = 300.0f;
     c->z_accel = 300.0f;
+    c->x_max_rate = 1000.0f;
+    c->y_max_rate = 1000.0f;
+    c->z_max_rate = 1000.0f;
 
     c->soft_limits = true;
     c->require_homing = true;
@@ -140,6 +143,9 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_F("x_accel", x_accel);
     ADD_F("y_accel", y_accel);
     ADD_F("z_accel", z_accel);
+    ADD_F("x_max_rate", x_max_rate);
+    ADD_F("y_max_rate", y_max_rate);
+    ADD_F("z_max_rate", z_max_rate);
     ADD_B("soft_limits", soft_limits);
     ADD_B("require_homing", require_homing);
     ADD_B("auto_home_on_start", auto_home_on_start);
@@ -242,6 +248,9 @@ bool config_load(const char* path, CncConfig* c) {
     if (c->x_accel <= 0) c->x_accel = 300.0f;
     if (c->y_accel <= 0) c->y_accel = 300.0f;
     if (c->z_accel <= 0) c->z_accel = 300.0f;
+    if (c->x_max_rate <= 0) c->x_max_rate = 1000.0f;
+    if (c->y_max_rate <= 0) c->y_max_rate = 1000.0f;
+    if (c->z_max_rate <= 0) c->z_max_rate = 1000.0f;
 
     // GPIO14/15 son TXD/RXD del UART (ttyAMA0/ttyS0). Si el servidor serie
     // esta habilitado no se pueden usar como salidas/entradas: reclamarlos

@@ -57,12 +57,6 @@ int g_line = 0;
 bool g_stop = false;
 bool g_z_clamp_warned = false;
 
-// Alarma enclavada: tras un final de carrera, paro de emergencia o aborto en
-// movimiento, la maquina queda bloqueada hasta $H o $X.
-volatile bool g_alarm = false;
-volatile int g_alarm_code = 0;
-volatile bool g_alarm_event = false;
-
 // Serializa el uso del interprete entre el menu y el ejecutor de ncSender.
 std::mutex g_exec_mu;
 // Margen (mm) por encima del tope de Z que se limita al tope en vez de fallar,
@@ -191,13 +185,11 @@ void drain_line(void) {
 
 // Espera Enter/'r' para seguir; 'q' cancela. Devuelve false si se cancelo.
 bool wait_user(const char* msg) {
-    if (g_serial_mode) {              // esperar Resume (~) de ncSender
-        printf("%s (pulse Resume en ncSender)\n", msg);
-        g_hold_req = true;
-        g_paused = true;
-        while (g_hold_req && !g_stop_req) gpio_hal_delay_ms(10);
-        g_paused = false;
-        return !g_stop_req;
+    if (g_serial_mode) {
+        // La pausa M0/M1/M6 la atiende el servidor GRBL: espera ~ y sigue
+        // atendiendo consultas y jog mientras tanto.
+        printf("%s (pulse Cycle Start en ncSender)\n", msg);
+        return true;
     }
     printf("\n%s\n", msg);
     fflush(stdout);
@@ -507,29 +499,16 @@ void out_pin(int pin, int on_level, bool on) {
 void spindle_apply(bool on) { out_pin(cnf.spindle_pin, cnf.spindle_level, on); }
 void coolant_apply(bool on) { out_pin(cnf.coolant_pin, cnf.coolant_level, on); }
 
-// Activa la alarma enclavada: detiene el movimiento, apaga husillo y
-// refrigerante y marca los ejes como no referenciados.
-void alarm_trigger(int code, const char* msg) {
-    g_alarm = true;
-    g_alarm_code = code;
-    g_alarm_event = true;
+// Deja constancia de una alarma en el stepper y apaga las salidas. La alarma
+// enclavada y el bloqueo de movimiento viven en stepper.cpp.
+void raise_alarm(int code) {
+    stepper_alarm_set(code);
     g_stop = true;
     spindle_apply(false);
     coolant_apply(false);
     M.spindle = 0;
     M.coolant = false;
-    limits_invalidate_homing();
-    printf("*** ALARMA %d: %s\n", code, msg);
-}
-
-bool any_limit_toward(const double delta[3]) {
-    for (int a = 0; a < 3; a++) {
-        if (delta[a] == 0.0) continue;
-        bool min_t = false, max_t = false;
-        limits_axis_triggered(a, &min_t, &max_t);
-        if (delta[a] > 0.0 ? max_t : min_t) return true;
-    }
-    return false;
+    printf("*** ALARMA %d\n", stepper_alarm_code());
 }
 
 Res motion_to(const double t_in[3], double feed, bool rapid) {
@@ -572,15 +551,7 @@ Res motion_to(const double t_in[3], double feed, bool rapid) {
         moved = stepper_move_linear_mm((float)dx, (float)dy, (float)dz, (float)feed);
     }
     gcode_sync_position();
-    if (!moved) {
-        const double delta[3] = { dx, dy, dz };
-        if (stepper_estop_triggered() || any_limit_toward(delta))
-            alarm_trigger(1, "final de carrera o paro de emergencia");
-        else
-            alarm_trigger(3, "movimiento abortado");
-        gcode_sync_position();
-        return RS_STOP;
-    }
+    if (!moved) return RS_STOP;
     return RS_OK;
 }
 
@@ -591,7 +562,7 @@ Res dwell(double secs) {
         int ctrl = console_control_check();
         if (ctrl < 0 || g_stop) return RS_STOP;
         if (stepper_estop_triggered()) {
-            alarm_trigger(1, "paro de emergencia");
+            raise_alarm(ALARM_ESTOP);
             return RS_STOP;
         }
         int64_t now = gpio_hal_time_ns();
@@ -1026,18 +997,18 @@ LineResult exec_words(const Words& w) {
         g_prb_ok = (pr.status == 1);
         g_prb_pending = true;
         if (pr.status == -5) {
-            alarm_trigger(3, "palpado abortado");
+            raise_alarm(ALARM_ABORT_MOTION);
             return fail("Sonda cancelada");
         }
         if (pr.status == -4) {
-            alarm_trigger(1, "paro de emergencia en sonda");
+            raise_alarm(ALARM_ESTOP);
             return fail("Sonda: paro de emergencia");
         }
         if (pr.status == -3) return fail("Sonda: no configurada u ocupada (probe_pin = %d)", cnf.probe_pin);
         if (pr.status == -2)
             return fail("G38.%d: timeout de sonda (%.0f ms)", sub, (double)cnf.probe_timeout_ms);
         if (pr.status == -1) {
-            alarm_trigger(1, "final de carrera en sonda");
+            raise_alarm(ALARM_HARD_LIMIT);
             return fail("Sonda: movimiento detenido por limite");
         }
         gcode_parser_report_position();
@@ -1092,8 +1063,7 @@ LineResult exec_words(const Words& w) {
                 M.coolant = false;
                 return LR_END;
             case 18: case 84:
-                stepper_set_enable(false);
-                limits_invalidate_homing();
+                stepper_release();
                 printf("M%d: motores deshabilitados\n", m);
                 break;
             case 114: {
@@ -1297,7 +1267,7 @@ LineResult exec_range(FileRun& fr, int start, int end, int depth) {
         int ctrl = console_control_check();
         if (ctrl < 0 || g_stop) return LR_STOP;
         if (stepper_estop_triggered()) {
-            alarm_trigger(1, "paro de emergencia");
+            raise_alarm(ALARM_ESTOP);
             return LR_STOP;
         }
         if ((g_line % 50) == 0) gcode_report_status();
@@ -1415,7 +1385,7 @@ void gcode_parser_init(void) {
 void gcode_parser_shutdown(void) {
     spindle_apply(false);
     coolant_apply(false);
-    stepper_set_enable(false);
+    stepper_release();
 }
 
 void gcode_sync_position(void) {
@@ -1553,7 +1523,7 @@ void gcode_request_stop(void) {
 
 void gcode_soft_reset(void) {
     g_stop_req = false;
-    if (!g_alarm) g_stop = false;
+    g_stop = false;
     g_z_clamp_warned = false;
     g_hold_req = false;
     stepper_set_hold(false);
@@ -1571,28 +1541,13 @@ void gcode_soft_reset(void) {
     gcode_sync_position();
 }
 
-bool gcode_in_alarm(void) { return g_alarm; }
+bool gcode_in_alarm(void) { return stepper_alarm_code() != 0; }
 
-int gcode_alarm_code(void) { return g_alarm_code; }
+int gcode_alarm_code(void) { return stepper_alarm_code(); }
 
-bool gcode_take_alarm_event(int* code) {
-    if (!g_alarm_event) return false;
-    g_alarm_event = false;
-    if (code) *code = g_alarm_code;
-    return true;
-}
+void gcode_alarm_set(int code) { stepper_alarm_set(code); }
 
-void gcode_alarm_set(int code) {
-    alarm_trigger(code, "alarma");
-}
-
-void gcode_clear_alarm(void) {
-    g_alarm = false;
-    g_alarm_code = 0;
-    g_alarm_event = false;
-    g_stop = false;
-    g_stop_req = false;
-}
+void gcode_clear_alarm(void) { stepper_alarm_clear(); }
 
 bool gcode_take_probe_result(float pos[3], bool* success) {
     if (!g_prb_pending) return false;
@@ -1669,7 +1624,7 @@ void gcode_format_params(char* out, int n) {
 
 bool gcode_exec_line(const char* line) {
     std::lock_guard<std::mutex> lk(g_exec_mu);
-    if (g_alarm) {
+    if (stepper_alarm_code()) {
         printf("ALARMA activa: haga HOME ($H) o desbloquee ($X)\n");
         return false;
     }
@@ -1694,7 +1649,7 @@ bool gcode_exec_line(const char* line) {
 bool gcode_parser_process_file(const char* filename) {
     std::lock_guard<std::mutex> lk(g_exec_mu);
     if (!filename) return false;
-    if (g_alarm) {
+    if (stepper_alarm_code()) {
         printf("ALARMA activa: haga HOME ($H) o desbloquee ($X)\n");
         return false;
     }

@@ -234,8 +234,12 @@ static void action_jog(void) {
         case 1: dy = dist; break;
         default: dz = dist; break;
     }
-    if (!stepper_move_linear_mm(dx, dy, dz, cnf.default_feed)) {
-        printf("Movimiento detenido por final de carrera.\n");
+    bool ok = stepper_move_linear_mm(dx, dy, dz, cnf.default_feed);
+    int rej = stepper_take_reject();
+    if (!ok) {
+        if (rej == 15) printf("Movimiento rechazado: fuera del recorrido de la maquina.\n");
+        else if (rej == 9) printf("Movimiento rechazado: alarma activa u ocupado.\n");
+        else printf("Movimiento detenido por final de carrera.\n");
     }
     sync_parser_to_stepper();
 
@@ -395,6 +399,7 @@ static void config_edit_axis_value(const char* title, float* (*ptr_fn)(int)) {
         if (v > 0.0f) {
             *field = v;
             printf("%s actualizado a %.3f\n", g_axis_names[a], v);
+            limits_invalidate_homing();
             if (strcmp(title, "PASOS POR MM") == 0) {
                 // Recalcular pasos internos manteniendo posicion en mm actual.
                 CncPosition p = stepper_get_position();
@@ -557,7 +562,7 @@ void menu_run(void) {
                     beep_exit();
                     printf("Saliendo. Apagando motores...\n");
                     gcode_parser_shutdown();
-                    stepper_set_enable(false);
+                    stepper_release();
                     oled.clear();
                     oled.update();
                     g_menu_running = 0;

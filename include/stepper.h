@@ -141,6 +141,24 @@ int stepper_get_feed_override(void);
 // Check if any axis is moving
 bool stepper_any_moving(void);
 
+// --- Alarma enclavada (codigos GRBL/grblHAL) ---
+// Con alarma activa se rechaza todo movimiento salvo el homing.
+#define ALARM_NONE             0
+#define ALARM_HARD_LIMIT       1
+#define ALARM_ABORT_MOTION     3
+#define ALARM_HOMING_FAIL      9
+#define ALARM_ESTOP           10
+#define ALARM_HOMING_REQUIRED 11
+int  stepper_alarm_code(void);
+void stepper_alarm_set(int code);     // conserva la primera causa
+void stepper_alarm_clear(void);
+// Motivo del ultimo movimiento rechazado (9 = alarma/ocupado, 15 = fuera de
+// recorrido; 0 = ninguno). La lectura lo borra.
+int  stepper_take_reject(void);
+// Unica forma de soltar los motores (M18/M84, $SLP, paro, salida).
+// stepper_set_enable(false) ya no los suelta.
+void stepper_release(void);
+
 // Libera GPIO y deshabilita motores
 void stepper_cleanup(void);
 

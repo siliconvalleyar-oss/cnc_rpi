@@ -210,8 +210,7 @@ static bool homing_pull_off(int axis, int dir, const HomingParams& params) {
 
 // Homing por eje: busqueda rapida, retroceso, aproximacion lenta, retroceso
 // final y cero de maquina.
-bool limits_homming_axis(int axis) {
-    if (axis < 0 || axis > 2) return false;
+static bool homing_run(int axis) {
 
     HomingParams params = g_homing_defaults[axis];
     g_homed[axis] = false;
@@ -285,6 +284,27 @@ bool limits_homming_axis(int axis) {
     return true;
 }
 
+bool limits_homming_axis(int axis) {
+    if (axis < 0 || axis > 2) return false;
+    if (!homing_run(axis)) {
+        stepper_alarm_clear();
+        stepper_alarm_set(ALARM_HOMING_FAIL);
+        return false;
+    }
+    // La alarma solo se levanta con los tres ejes referenciados.
+    if (g_all_homed) stepper_alarm_clear();
+    return true;
+}
+
+bool limits_axis_homed(int axis) {
+    return axis >= 0 && axis <= 2 && g_homed[axis];
+}
+
+void limits_invalidate_homing(void) {
+    g_homed[0] = g_homed[1] = g_homed[2] = false;
+    g_all_homed = false;
+}
+
 // Home all axes on startup
 bool limits_home_all(void) {
     printf("Homing all axes...\n");
@@ -331,9 +351,7 @@ bool limits_home_all(void) {
     }
 
     gcode_sync_position();
-    // Los motores quedan habilitados tras el homing; solo se liberan con
-    // M18/M84, $SLP, alarma o al salir de la aplicacion.
-    if (!ok) stepper_set_enable(false);
+    stepper_set_enable(false);   // liberar drivers al terminar el homing
     printf(ok ? "All axes homed\n" : "Homing con errores\n");
     return ok;
 }
@@ -354,14 +372,6 @@ void limits_set_homing_state(HomingState state) {
 // Check if all axes are homed
 bool limits_are_all_homed(void) {
     return g_all_homed;
-}
-
-void limits_invalidate_homing(void) {
-    for (int i = 0; i < 3; i++) {
-        g_homed[i] = false;
-        g_homing_state[i] = HOMING_IDLE;
-    }
-    g_all_homed = false;
 }
 
 // Get homing parameters for an axis

@@ -88,7 +88,8 @@ void limits_set_homing_state(HomingState state);
 // Check if all axes are homed
 bool limits_are_all_homed(void);
 
-// Marca los ejes como no referenciados (tras una alarma o M18/M84/$SLP).
+// Referenciado por eje y anulacion (al soltar motores o cambiar ajustes).
+bool limits_axis_homed(int axis);
 void limits_invalidate_homing(void);
 
 // Get homing parameters for an axis

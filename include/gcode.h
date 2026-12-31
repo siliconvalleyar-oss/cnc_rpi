@@ -81,7 +81,6 @@ void gcode_soft_reset(void);
 // Mientras esta activa se rechaza el movimiento hasta $H o $X.
 bool gcode_in_alarm(void);
 int gcode_alarm_code(void);
-bool gcode_take_alarm_event(int* code);
 void gcode_alarm_set(int code);
 void gcode_clear_alarm(void);
 // Resultado del ultimo G38.x (mm). Devuelve true una sola vez por palpado.

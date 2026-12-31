@@ -73,12 +73,13 @@ static void handle_signal(int sig) {
 
 // Initialize all hardware subsystems
 // Order: GPIO -> OLED -> Stepper -> Limits -> G-code -> Menu
-static void app_init_hardware(void) {
+static bool app_init_hardware(void) {
     // Initialize GPIO HAL (/dev/gpiochip via uAPI v2, no bcm2835)
     printf("Initializing GPIO HAL...\n");
     if (!gpio_hal_init()) {
         printf("Error: GPIO HAL initialization failed\n");
-        // Continue with limited functionality
+        // Sin GPIO no hay control de motores ni finales: no continuar.
+        return false;
     } else {
         printf("GPIO HAL initialized\n");
     }
@@ -131,6 +132,7 @@ static void app_init_hardware(void) {
     g_wpos.x = 0;
     g_wpos.y = 0;
     g_wpos.z = 0;
+    return true;
 }
 
 // Refresca el OLED con la posicion actual de los 3 ejes.
@@ -161,7 +163,7 @@ static void app_refresh_display_unlocked(void) {
     snprintf(line, sizeof(line), "F:%4.0f %d%%", feed, stepper_get_feed_override());
     oled.print_row(line, 5);
 
-    const char* st = stepper_estop_triggered() ? "ALARM"
+    const char* st = stepper_alarm_code() ? "ALARM"
                    : pr.paused ? "HOLD"
                    : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
     if (pr.running)
@@ -322,7 +324,7 @@ int main(int argc, char* argv[]) {
     // Register signal handlers for clean shutdown
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
-    signal(SIGPIPE, SIG_IGN);   // un cliente TCP que se desconecta no debe cerrar la app
+    signal(SIGPIPE, SIG_IGN);   // un cliente TCP que se corta no cierra la app
 
     if (app_single_instance_lock() != 0) {
         printf("Ya hay otra instancia de App en ejecucion. Saliendo.\n");
@@ -335,7 +337,7 @@ int main(int argc, char* argv[]) {
     printf("Build: " __DATE__ " " __TIME__ "\n\n");
 
     // Initialize all hardware subsystems
-    app_init_hardware();
+    if (!app_init_hardware()) return 1;
 
     // Show startup screen (solo si hay display)
     if (g_display_available) app_show_startup_screen();

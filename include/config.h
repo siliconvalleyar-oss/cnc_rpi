@@ -109,6 +109,10 @@ typedef struct {
     float y_accel;            // mm/s^2 aceleracion Y
     float z_accel;            // mm/s^2 aceleracion Z
 
+    float x_max_rate;         // mm/min velocidad maxima por eje
+    float y_max_rate;
+    float z_max_rate;
+
     // Seguridad / movimiento
     bool soft_limits;         // rechazar movimientos fuera de recorrido
     bool require_homing;      // exigir HOME antes de ejecutar archivos
