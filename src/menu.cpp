@@ -153,6 +153,7 @@ static void show_status(void) {
     printf("Posicion maquina (MPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", p.x, p.y, p.z);
     printf("Posicion trabajo (WPos): X=%.3f  Y=%.3f  Z=%.3f mm\n", wp[0], wp[1], wp[2]);
     printf("Homing: %s\n", limits_are_all_homed() ? "completo" : "pendiente");
+    printf("Alarma configurada: %s\n", cnf.alarm_enabled ? "activada" : "desactivada");
     char wname[24];
     gcode_wcs_format(gcode_get_active_wcs(), wname, sizeof wname);
     printf("Origen activo: %s\n", wname);
@@ -370,6 +371,16 @@ static void action_wcs(void) {
     app_refresh_display();
 }
 
+static void action_alarm_toggle(void) {
+    cnf.alarm_enabled = !cnf.alarm_enabled;
+    stepper_alarm_clear();
+    if (cnf.alarm_enabled && cnf.require_homing && !limits_are_all_homed())
+        stepper_alarm_set(ALARM_HOMING_REQUIRED);
+    printf("Alarma: %s\n", cnf.alarm_enabled ? "ACTIVADA" : "DESACTIVADA");
+    printf("Guarde con 8 -> 5 para conservar en cnc.conf.\n");
+    app_refresh_display();
+}
+
 static void action_limits(void) {
     printf("\n--- FINALES DE CARRERA ---\n");
     for (int a = 0; a < N_AXES_CONFIG; a++) {
@@ -512,6 +523,8 @@ static void print_main_menu(void) {
     printf(" 8) Configuracion (pasos/mm, recorridos, feed, guardar cnc.conf)\n");
     printf(" 9) Finales de carrera\n");
     printf(" 10) Origenes de trabajo G54-G59 (activar / editar offsets)\n");
+    printf(" 11) Alarma: %s (activar / desactivar)\n",
+           cnf.alarm_enabled ? "ACTIVADA" : "DESACTIVADA");
     printf(" 0) Salir (apagar motores)\n");
     printf("---------------------------------------------\n");
 }
@@ -558,6 +571,7 @@ void menu_run(void) {
                 case 8: action_config(); beep_ok(); break;
                 case 9: action_limits(); beep_ok(); break;
                 case 10: action_wcs(); beep_ok(); break;
+                case 11: action_alarm_toggle(); beep_ok(); break;
                 case 0: {
                     beep_exit();
                     printf("Saliendo. Apagando motores...\n");
@@ -570,7 +584,7 @@ void menu_run(void) {
                 }
                 default:
                     beep_error();
-                    printf("Opcion invalida. Elija 0-10.\n");
+                    printf("Opcion invalida. Elija 0-11.\n");
                     break;
             }
             if (g_menu_running) print_main_menu();

@@ -45,6 +45,7 @@ void config_set_defaults(CncConfig* c) {
     c->z_max_rate = 1000.0f;
 
     c->soft_limits = true;
+    c->alarm_enabled = true;
     c->require_homing = true;
     c->auto_home_on_start = false;
     c->zero_after_home = false;
@@ -147,6 +148,7 @@ static size_t build_table(CncConfig* c, Key* t) {
     ADD_F("y_max_rate", y_max_rate);
     ADD_F("z_max_rate", z_max_rate);
     ADD_B("soft_limits", soft_limits);
+    ADD_B("alarm_enabled", alarm_enabled);
     ADD_B("require_homing", require_homing);
     ADD_B("auto_home_on_start", auto_home_on_start);
     ADD_B("zero_after_home", zero_after_home);

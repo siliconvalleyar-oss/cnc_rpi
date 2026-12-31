@@ -115,6 +115,7 @@ typedef struct {
 
     // Seguridad / movimiento
     bool soft_limits;         // rechazar movimientos fuera de recorrido
+    bool alarm_enabled;       // alarma enclavada activa (0 = desactivada)
     bool require_homing;      // exigir HOME antes de ejecutar archivos
     bool auto_home_on_start;  // homing automatico al arrancar
     bool zero_after_home;     // fijar origen de trabajo tras el homing

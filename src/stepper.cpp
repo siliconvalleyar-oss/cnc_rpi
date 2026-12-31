@@ -133,11 +133,13 @@ void stepper_estop_sim_set(bool triggered) {
 }
 
 void stepper_alarm_set(int code) {
+    if (!cnf.alarm_enabled) return;
     int none = 0;
     g_alarm.compare_exchange_strong(none, code);
 }
 void stepper_alarm_clear(void) { g_alarm = 0; }
 int stepper_alarm_code(void) {
+    if (!cnf.alarm_enabled) return ALARM_NONE;
     if (stepper_estop_triggered()) stepper_alarm_set(ALARM_ESTOP);
     return g_alarm.load();
 }
@@ -219,7 +221,7 @@ void stepper_init(void) {
     gpio_hal_realtime_thread();
     stepper_gpio_setup();
     g_enabled[0] = g_enabled[1] = g_enabled[2] = false;
-    g_alarm = cnf.require_homing ? ALARM_HOMING_REQUIRED : ALARM_NONE;
+    g_alarm = (cnf.alarm_enabled && cnf.require_homing) ? ALARM_HOMING_REQUIRED : ALARM_NONE;
     g_steps[0] = g_steps[1] = g_steps[2] = 0;
     g_position.x = g_position.y = g_position.z = 0.0f;
     publish_live_position();
