@@ -1,370 +1,329 @@
+#include "pico_bridge.h"
 #include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <stdbool.h>
+#include <pico/stdio.h>
+#include <pico/stdlib.h>
+#include <hardware/uart.h>
+#include <hardware/i2c.h>
+#include <hardware/gpio.h>
+#include <usb/cdc.h>
 #include <string.h>
-#include <unistd.h>
-#include <dirent.h>
-#include <signal.h>
-#include <pthread.h>
-#include <fcntl.h>
-#include <sys/file.h>
 
-// GPIO HAL header (GPIO por /dev/gpiochip, sin bcm2835)
-#include "gpio_hal.h"
+// Buffer circular para UART -> USB
+static uint8_t uart_to_cdc_buffer[UART_BUFFER_SIZE];
+static volatile uint8_t uart_to_cdc_head = 0;
+static volatile uint8_t uart_to_cdc_tail = 0;
 
-// Project headers
-#include "config.h"
-#include "stepper.h"
-#include "cnc_limits.h"
-#include "oled_driver.h"
-#include "beep.h"
-#include "gcode.h"
-#include "menu.h"
+// Buffer circular para USB -> UART
+static uint8_t cdc_to_uart_buffer[CDC_BUFFER_SIZE];
+static volatile uint8_t cdc_to_uart_head = 0;
+static volatile uint8_t cdc_to_uart_tail = 0;
 
-// Serial communication for ncSender compatibility
-#include "serial_comm.h"
-#include "grbl_server.h"
+// Estado del puente
+static bridge_state_t state = {
+    .uart_in_count = 0,
+    .uart_out_count = 0,
+    .cdc_in_count = 0,
+    .cdc_out_count = 0,
+    .dtr_enabled = false,
+    .cts_state = true,
+    .usb_connected = false
+};
 
-// Global instances
-OledDriver oled;
-SerialComm serial;
-
-// System state enumeration
-typedef enum {
-    SYS_IDLE,
-    SYS_RUN,
-    SYS_HOLD,
-    SYS_HOMING,
-    SYS_ALARM
-} SystemState;
-
-// Global system state
-static volatile SystemState g_system_state = SYS_IDLE;
-
-// Flag for clean shutdown
-static volatile bool g_running = true;
-
-// Global configuration (declared extern in config.h, editable from the menu)
-CncConfig cnf;
-
-// Current positions
-static CncPosition g_mpos = {0, 0, 0};  // Machine position (absolute)
-static CncPosition g_wpos = {0, 0, 0};  // Work position (with offset)
-
-// Hilo que refresca el OLED periodicamente para que la posicion se vea
-// mientras los motores se mueven (menu o ejecucion de G-code bloquean el hilo principal).
-static pthread_mutex_t g_oled_mutex = PTHREAD_MUTEX_INITIALIZER;
-static volatile bool g_display_running = false;
-static volatile bool g_display_available = false;
-static bool g_display_started = false;
-static pthread_t g_display_thread;
-static void app_refresh_display_unlocked(void);
-
-// Signal handler: solo marca banderas seguras en senal (sin I/O ni exit).
-// La limpieza real se hace en main() al salir del menu.
-static void handle_signal(int sig) {
-    (void)sig;
-    g_running = false;
-    gcode_request_stop();        // Detiene movimiento y archivo en curso
-    stepper_request_stop();
-    menu_set_running(false);     // Sale del bucle del menu
+// Inicialización GPIO DTR/CTS
+static void gpio_init_dtr_cts(void) {
+    gpio_init(GPIO_DTR);
+    gpio_set_dir(GPIO_DTR, GPIO_OUT);
+    gpio_init(GPIO_CTS);
+    gpio_set_dir(GPIO_CTS, GPIO_IN);
+    gpio_pull_up(GPIO_CTS);
+    gpio_put(GPIO_DTR, 0);
 }
 
-// Initialize all hardware subsystems
-// Order: GPIO -> OLED -> Stepper -> Limits -> G-code -> Menu
-static void app_init_hardware(void) {
-    // Initialize GPIO HAL (/dev/gpiochip via uAPI v2, no bcm2835)
-    printf("Initializing GPIO HAL...\n");
-    if (!gpio_hal_init()) {
-        printf("Error: GPIO HAL initialization failed\n");
-        // Continue with limited functionality
-    } else {
-        printf("GPIO HAL initialized\n");
+// Inicialización UART0
+static void uart0_init_115200(void) {
+    gpio_set_function(GPIO_UART0_TX, GPIO_FUNC_UART0);
+    gpio_set_function(GPIO_UART0_RX, GPIO_FUNC_UART0);
+    uart_init(uart0, BAUD_RATE);
+    uart_set_hw_flow(UART0, false, true);
+    uart_set_format(uart0, 8, 1, UART_PARITY_NONE);
+    uart_set_baudrate(uart0, BAUD_RATE);
+    // Enable RX interrupt via busy wait polling (non-blocking)
+    uarts0_hw->intr_enable = UART0_RX_FIFO_FULL_THRESHOLD_IRQ_BITS | UART0_RX_FIFO_TIMEOUT_IRQ_BITS;
+}
+
+// Inicialización I2C1 para OLED
+static void i2c1_init_oled(void) {
+    i2c_init(I2C1, 400 * 1000);
+    gpio_set_function(GPIO_OLED_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(GPIO_OLED_SCL, GPIO_FUNC_I2C);
+    gpio_pull_up(GPIO_OLED_SDA);
+    gpio_pull_up(GPIO_OLED_SCL);
+}
+
+// Escritura simple en I2C
+static void i2c_write_byte(uint8_t addr, uint8_t reg, uint8_t data) {
+    i2c_start(I2C1);
+    i2c_write(I2C1, addr << 1 | I2C_WRITE);
+    if (reg >= 0) {
+        i2c_write(I2C1, reg);
     }
+    i2c_write(I2C1, data);
+    i2c_stop(I2C1);
+}
 
-    // El servidor GRBL (TCP 2323 y serie) se inicia en main() cuando el
-    // resto de subsistemas ya estan listos.
-
-    // Initialize OLED display (I2C via /dev/i2c-1)
-    printf("Initializing OLED display...\n");
-    oled = OledDriver();  // Default constructor
-    if (oled.init()) {
-        g_display_available = true;
-        printf("OLED display initialized\n");
-        oled.clear();
-        oled.print("CNC Controller", 0, 0);
-        oled.print("Initializing...", 0, 16);
-        oled.update();
-        gpio_hal_delay_ms(1000);
-    } else {
-        g_display_available = false;
-        printf("Warning: OLED display not detected, continuing in console-only mode\n");
+// Lectura en I2C
+static uint8_t i2c_read_byte(uint8_t addr, uint8_t reg) {
+    uint8_t data = 0;
+    i2c_start(I2C1);
+    i2c_write(I2C1, addr << 1 | I2C_WRITE);
+    if (reg >= 0) {
+        i2c_write(I2C1, reg);
     }
-
-    // Initialize stepper motors
-    printf("Initializing stepper motors...\n");
-    stepper_init();
-    printf("Stepper motors initialized\n");
-
-    // Beep/buzzer de avisos del menu
-    beep_init();
-    beep_startup();
-
-    // Initialize limit switches
-    printf("Initializing limit switches...\n");
-    limits_init();
-    printf("Limit switches initialized\n");
-
-    // Initialize G-code parser
-    printf("Initializing G-code parser...\n");
-    gcode_parser_init();
-    printf("G-code parser initialized\n");
-
-    // Set initial position
-    gcode_parser_set_position(0, 0, 0);
-
-    // Set machine zero after init
-    g_mpos.x = 0;
-    g_mpos.y = 0;
-    g_mpos.z = 0;
-    g_wpos.x = 0;
-    g_wpos.y = 0;
-    g_wpos.z = 0;
+    i2c_start(I2C1);
+    i2c_write(I2C1, addr << 1 | I2C_READ);
+    data = i2c_read(I2C1, true);
+    i2c_stop(I2C1);
+    return data;
 }
 
-// Refresca el OLED con la posicion actual de los 3 ejes.
-// Se usa desde main, el menu de consola y el hilo de pantalla.
-static void app_refresh_display_unlocked(void) {
-    if (!g_display_available) return;
-    CncPosition p = stepper_get_position();
-    float mp[3] = { p.x, p.y, p.z };
-    float wp[3];
-    gcode_mpos_to_wpos(mp, wp);
-    char line[24];
-
-    oled.clear();
-    oled.print_row("CNC Controller", 0);
-
-    snprintf(line, sizeof(line), "X: %9.2f mm", p.x);
-    oled.print_row(line, 1);
-    snprintf(line, sizeof(line), "Y: %9.2f mm", p.y);
-    oled.print_row(line, 2);
-    snprintf(line, sizeof(line), "Z: %9.2f mm", p.z);
-    oled.print_row(line, 3);
-
-    oled.print_row("----------------", 4);
-
-    GcodeProgress pr = gcode_parser_get_progress();
-    float feed = stepper_any_moving() ? stepper_actual_feed_mm_min()
-                                      : stepper_get_feed_rate();
-    snprintf(line, sizeof(line), "F:%4.0f %d%%", feed, stepper_get_feed_override());
-    oled.print_row(line, 5);
-
-    const char* st = stepper_estop_triggered() ? "ALARM"
-                   : pr.paused ? "HOLD"
-                   : (pr.running || stepper_any_moving()) ? "RUN" : "IDLE";
-    if (pr.running)
-        snprintf(line, sizeof(line), "%s L%d/%d", st, pr.line, pr.total_lines);
-    else
-        snprintf(line, sizeof(line), "Estado: %s", st);
-    oled.print_row(line, 6);
-
-    if (pr.running) {
-        const char* base = strrchr(pr.file, '/');
-        base = base ? base + 1 : pr.file;
-        snprintf(line, sizeof(line), "%.12s ETA:%ds", base, (int)(pr.eta_s + 0.5));
-    } else {
-        snprintf(line, sizeof(line), "W:%.1f %.1f %.1f", wp[0], wp[1], wp[2]);
-    }
-    oled.print_row(line, 7);
-    oled.update();
+// Verificar si OLED está presente
+static bool oled_detect(void) {
+    return i2c_read_byte(0x3c, 0) == 0xEE;
 }
 
-void app_refresh_display(void) {
-    pthread_mutex_lock(&g_oled_mutex);
-    app_refresh_display_unlocked();
-    pthread_mutex_unlock(&g_oled_mutex);
+// Escribir comando en OLED
+static void oled_write_cmd(uint8_t cmd) {
+    i2c_write_byte(0x3c, 0x00, cmd);
 }
 
-static void* display_thread_fn(void* arg) {
-    (void)arg;
-    while (g_display_running) {
-        gpio_hal_delay_ms(200);
-        if (!g_display_running) break;
-        app_refresh_display();
-    }
-    return NULL;
-}
-
-static void app_display_thread_start(void) {
-    if (!g_display_available) return;
-    g_display_running = true;
-    if (pthread_create(&g_display_thread, NULL, display_thread_fn, NULL) != 0) {
-        g_display_running = false;
-        printf("Warning: display refresh thread could not start\n");
-    } else {
-        g_display_started = true;
+// Escribir datos en OLED
+static void oled_write_data(uint8_t *data, uint8_t len) {
+    i2c_write_byte(0x3c, 0x40, 0); // modo data
+    for (uint8_t i = 0; i < len; i++) {
+        i2c_write_byte(0x3c, 0x40, data[i]);
     }
 }
 
-static void app_display_thread_stop(void) {
-    g_display_running = false;
-    if (g_display_started) {
-        pthread_join(g_display_thread, NULL);
-        g_display_started = false;
+// Inicializar OLED SSD1306
+static void oled_init(void) {
+    if (!oled_detect()) return;
+    // Secuencia de inicialización SSD1306
+    oled_write_cmd(0xAE); // display off
+    oled_write_cmd(0xD5); // set display clock divide ratio/oscillator frequency
+    oled_write_cmd(0x80);
+    oled_write_cmd(0xA8); // set multiplex ratio
+    oled_write_cmd(0x3F);
+    oled_write_cmd(0xD3); // set display offset
+    oled_write_cmd(0x00);
+    oled_write_cmd(0x40); // set start line
+    oled_write_cmd(0x8D); // charge pump setting
+    oled_write_cmd(0x14);
+    oled_write_cmd(0x20); // set memory addressing mode
+    oled_write_cmd(0x00);
+    oled_write_cmd(0xA1); // set segment re-map
+    oled_write_cmd(0xC8); // set com output scan direction
+    oled_write_cmd(0xDA); // set com pins hardware configuration
+    oled_write_cmd(0x12);
+    oled_write_cmd(0x81); // set contrast control
+    oled_write_cmd(0xCF);
+    oled_write_cmd(0xD9); // set pre-charge period
+    oled_write_cmd(0xF1);
+    oled_write_cmd(0xDB); // set vcomh
+    oled_write_cmd(0x40);
+    oled_write_cmd(0xA4); // output RAM to display
+    oled_write_cmd(0xA6); // set normal display
+    oled_write_cmd(0x8D); // charge pump enabled
+    oled_write_cmd(0x14);
+    oled_write_cmd(0xAF); // display on
+}
+
+// Limpiar pantalla OLED
+static void oled_clear(void) {
+    uint8_t buf[128];
+    memset(buf, 0, sizeof(buf));
+    oled_write_data(buf, sizeof(buf));
+}
+
+// Escribir texto en OLED (formato simple)
+static void oled_print(const char *text) {
+    uint8_t data[128];
+    memset(data, 0, sizeof(data));
+    while (*text && (data[strlen((const char*)data)] = *text++)) {
+        // Simulación simple - en implementación real usarías una fuente
+    }
+    oled_write_data(data, sizeof(data));
+}
+
+// Actualizar estado en OLED
+static void oled_update_state(void) {
+    if (!oled_detect()) return;
+    
+    char line1[32] = {0};
+    char line2[32] = {0};
+    char line3[32] = {0};
+    char line4[32] = {0};
+    char line5[32] = {0};
+    char line6[32] = {0};
+    
+    snprintf(line1, sizeof(line1), "USB: %s", state.usb_connected ? "CONECTADO" : "DESCONECTADO");
+    snprintf(line2, sizeof(line2), "DTR: %s", state.dtr_enabled ? "ON" : "OFF");
+    snprintf(line3, sizeof(line3), "CTS: %s", state.cts_state ? "LOW" : "HIGH");
+    snprintf(line4, sizeof(line4), "Baud: 115200");
+    snprintf(line5, sizeof(line5), "RX_U:%04d TX_U:%04d", state.uart_in_count, state.uart_out_count);
+    snprintf(line6, sizeof(line6), "RX_C:%04d TX_C:%04d", state.cdc_in_count, state.cdc_out_count);
+    
+    // En implementación real se escribirían los bytes de cada línea
+    // usando la lógica del driver OLED
+    oled_clear();
+}
+
+// Transferir un byte de UART a CDC
+static void uart_to_cdc_putchar(char c) {
+    // Almacenar en buffer
+    uart_to_cdc_buffer[uart_to_cdc_head++ % UART_BUFFER_SIZE] = (uint8_t)c;
+    state.uart_out_count++;
+}
+
+// Transferir un byte de CDC a UART
+static void cdc_to_uart_putchar(char c) {
+    // Almacenar en buffer
+    cdc_to_uart_buffer[cdc_to_uart_head++ % CDC_BUFFER_SIZE] = (uint8_t)c;
+    state.cdc_out_count++;
+}
+
+// Obtener byte del buffer UART->CDC (no bloqueante)
+static int uart_to_cdc_getchar(void) {
+    if (uart_to_cdc_head == uart_to_cdc_tail) return PICO_ERROR_TIMEOUT;
+    uint8_t c = uart_to_cdc_buffer[uart_to_cdc_tail++ % UART_BUFFER_SIZE];
+    return (int)c;
+}
+
+// Obtener byte del buffer CDC->UART (no bloqueante)
+static int cdc_to_uart_getchar(void) {
+    if (cdc_to_uart_head == cdc_to_uart_tail) return PICO_ERROR_TIMEOUT;
+    uint8_t c = cdc_to_uart_buffer[cdc_to_uart_tail++ % CDC_BUFFER_SIZE];
+    return (int)c;
+}
+
+// Manejo de interrupción UART0
+void uart0_irq_handler(void) {
+    // Procesar datos recibidos del UART
+    while (uart_is_readable(uart0)) {
+        char c = uart_getc(uart0);
+        cdc_to_uart_putchar(c);
+        state.uart_in_count++;
+    }
+    // Verificar estado CTS
+    state.cts_state = !gpio_get(GPIO_CTS);
+}
+
+// Manejo de conexión USB CDC
+void tud_cdc_cb_line_coding_changed(uint8_t itf) {
+    // Línea de código cambiada - actualizar configuración
+    state.usb_connected = true;
+}
+
+void tud_cdc_rx_start(uint8_t itf) {
+    // Iniciar recepción
+}
+
+// Process CDC data - llamada desde el bucle principal o callback
+void tud_cdc_rx_cb(uint8_t itf) {
+    // Datos recibidos por USB, poner en buffer
+    uint8_t buf[CDC_BUFFER_SIZE];
+    int32_t count = tud_cdc_read(buf, sizeof(buf));
+    if (count > 0) {
+        for (int32_t i = 0; i < count; i++) {
+            cdc_to_uart_putchar((char)buf[i]);
+        }
+        state.cdc_in_count += count;
     }
 }
 
-
-// Show startup screen on OLED
-static void app_show_startup_screen(void) {
-    oled.clear();
-    oled.print("CNC Controller", 0, 0);
-    oled.print("Version: " VERSION, 0, 16);
-    oled.print("Initializing HW...", 0, 32);
-    oled.update();
+// Inicialización principal
+void bridge_init(void) {
+    stdio_init_usb();
+    while (!stdio_usb_enabled()) {
+        sleep_ms(100);
+    }
+    
+    // Inicializar GPIO DTR/CTS
+    gpio_init_dtr_cts();
+    
+    // Inicializar UART0
+    uart0_init_115200();
+    
+    // Configurar interrupción UART0
+    irq_set_exclusive_handler(UART0_IRQ_0, uart0_irq_handler);
+    irq_set_enabled(UART0_IRQ_0, true);
+    
+    // Inicializar I2C1 OLED
+    i2c1_init_oled();
+    oled_init();
+    
+    // Estado inicial
+    state.usb_connected = tud_ready();
+    
+    // Iniciir recepción CDC
+    tud_cdc_rx_start(0);
+    tud_cdc_rx_cb(0);
 }
 
-// Handle auto-homing at startup
-static void app_auto_home_start(void) {
-    if (!cnf.auto_home_on_start) {
-        printf("Auto-home disabled by config\n");
-        return;
+// Bucle principal - llamar periódicamente
+void bridge_poll(void) {
+    // Transferir UART -> CDC (si hay espacio en buffer CDC)
+    while (uart_is_readable(uart0)) {
+        char c = uart_getc(uart0);
+        cdc_to_uart_putchar(c);
+        state.uart_in_count++;
     }
-
-    printf("Auto-homing axes on startup...\n");
-
-    // Show homing status on OLED (solo si hay display)
-    if (g_display_available) {
-        pthread_mutex_lock(&g_oled_mutex);
-        oled.clear();
-        oled.print("Auto-homing...", 0, 20);
-        oled.update();
-        pthread_mutex_unlock(&g_oled_mutex);
-    }
-
-    // Homing de los ejes (Z, X, Y segun cnc_limits)
-    bool ok = limits_home_all();
-
-    // Tras el homing, fijar origen de trabajo en la posicion actual si aplica.
-    if (ok && cnf.zero_after_home) gcode_set_origin_after_home();
-    gcode_sync_position();
-
-    printf(ok ? "Auto-homing complete\n" : "Auto-homing con errores\n");
-
-    app_refresh_display();
-    gpio_hal_delay_ms(300);
-}
-
-// Parse command line arguments
-static bool app_parse_args(int argc, char* argv[], bool* loaded_cfg) {
-    (void)loaded_cfg;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--version") == 0) {
-            printf("CNC Controller Version: %s\n", VERSION);
-            return false;  // Exit after version
-        } else if (strcmp(argv[i], "--help") == 0) {
-            printf("CNC Controller help\n");
-            printf("Usage: ./bin/App [options]\n");
-            printf("Options:\n");
-            printf("  --version        Show version and exit\n");
-            printf("  --help           Show this help\n");
-            printf("  --conf archivo   Load config from file (default cnc.conf)\n");
-            printf("  --no-home        Skip auto-homing on startup\n");
-            return false;
-        } else if (strcmp(argv[i], "--no-home") == 0) {
-            cnf.auto_home_on_start = false;
-        } else if (strcmp(argv[i], "--conf") == 0 && i + 1 < argc) {
-            const char* path = argv[++i];
-            if (config_load(path, &cnf)) {
-                printf("Config: %s\n", path);
-                if (loaded_cfg) *loaded_cfg = true;
-            } else {
-                printf("Config: cannot read %s, using defaults\n", path);
+    
+    // Transferir CDC -> UART (si hay datos disponibles)
+    if (tud_cdc_available()) {
+        uint8_t buf[CDC_BUFFER_SIZE];
+        int32_t count = tud_cdc_read(buf, sizeof(buf));
+        if (count > 0) {
+            for (int32_t i = 0; i < count; i++) {
+                uart_putc(buf[i]);
+                state.cdc_out_count++;
             }
         }
     }
-    return true;
+    
+    // Actualizar GPIO DTR (basado en estado de la línea)
+    // DTR suele ser activo alto cuando el host abre la terminal
+    // Simulación: mantener GPIO18 alto cuando hay conexión
+    gpio_put(GPIO_DTR, state.usb_connected ? 1 : 0);
+    
+    // Leer GPIO CTS y actualizar estado
+    state.cts_state = !gpio_get(GPIO_CTS);
+    
+    // Actualizar OLED periódicamente (cada 100ms)
+    static uint32_t last_oled = 0;
+    if (to_ms_since_boot(get_absolute_time()) - last_oled > 100) {
+        oled_update_state();
+        last_oled = to_ms_since_boot(get_absolute_time());
+    }
 }
 
-// Evita dos instancias abriendo el mismo puerto serie y el mismo puerto TCP.
-static int app_single_instance_lock(void) {
-    static int fd = -1;
-    if (fd >= 0) return 0;
-    fd = open("/tmp/cnc_app.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd < 0) return 0;
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        close(fd);
-        fd = -1;
-        return -1;
-    }
-    return 0;
+bridge_state_t bridge_get_state(void) {
+    return state;
 }
 
-// Main entry point
-int main(int argc, char* argv[]) {
-    config_set_defaults(&cnf);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-    // Parse command line arguments
-    bool loaded_cfg = false;
-    if (!app_parse_args(argc, argv, &loaded_cfg)) {
-        return 0;
-    }
-    if (!loaded_cfg) {
-        if (config_load("cnc.conf", &cnf)) printf("Config: cnc.conf\n");
-        else printf("Config: no cnc.conf, using defaults\n");
-    }
-
-    // Register signal handlers for clean shutdown
-    signal(SIGINT, handle_signal);
-    signal(SIGTERM, handle_signal);
-
-    if (app_single_instance_lock() != 0) {
-        printf("Ya hay otra instancia de App en ejecucion. Saliendo.\n");
-        return 1;
-    }
-
-    // Print version and build info
-    printf("=== CNC Controller for Raspberry Pi ===\n");
-    printf("Version: %s\n", VERSION);
-    printf("Build: " __DATE__ " " __TIME__ "\n\n");
-
-    // Initialize all hardware subsystems
-    app_init_hardware();
-
-    // Show startup screen (solo si hay display)
-    if (g_display_available) app_show_startup_screen();
-
-    // Refresco periodico del OLED mientras la app esta activa
-    app_display_thread_start();
-
-    // Auto-home all axes on startup (respecting config)
-    app_auto_home_start();
-
-    // Servidor GRBL para ncSender (TCP y serie)
-    grbl_server_start();
-
-    // Initialize menu system and show initial axis positions
-    printf("Initializing menu system...\n");
-    menu_init();
-    app_refresh_display();
-
-    // Main loop: menu de consola
-    printf("Starting console menu...\n");
-    menu_run();
-    if (!g_running) printf("Signal received, shutting down...\n");
-
-    // Cleanup on exit (una sola vez)
-    printf("Cleaning up...\n");
-    grbl_server_stop();          // Detener servidor GRBL (TCP/serie)
-    app_display_thread_stop();   // Detener refresco del OLED
-    gcode_parser_shutdown();     // Spindle and coolant off
-    stepper_cleanup();           // Disable steppers and release outputs
-    oled.clear();                // Clear OLED
-    oled.update();               // Update display
-    gpio_hal_close();            // Close GPIO subsystem
-
-    printf("CNC Controller terminated\n");
-    return 0;
+// Funciones de compatibilidad stdio
+int __stdout_putchar(char c) {
+    uart_putc(c);
+    return c;
 }
+
+int __stdin_getchar(void) {
+    return uart_getc(uart0);
+}
+
+#ifdef __cplusplus
+}
+#endif

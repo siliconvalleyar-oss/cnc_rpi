@@ -1,0 +1,14 @@
+# Target labels
+ picotool-populate
+# Source files and their labels
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/CMakeFiles/picotool-populate
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/CMakeFiles/picotool-populate.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/CMakeFiles/picotool-populate-complete.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-build.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-configure.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-download.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-install.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-mkdir.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-patch.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-test.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/_deps/picotool-subbuild/picotool-populate-prefix/src/picotool-populate-stamp/picotool-populate-update.rule

@@ -1,0 +1,14 @@
+# Target labels
+ picotoolBuild
+# Source files and their labels
+/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild
+/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild-complete.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-build.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-configure.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-download.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-install.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-mkdir.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-patch.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-test.rule
+/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-update.rule

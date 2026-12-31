@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/CMakeFiles/picotoolBuild-complete.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-build.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-configure.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-download.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-install.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-mkdir.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-patch.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-test.rule"
+		},
+		{
+			"file" : "/mnt/disk/src/rpico/serialport_cnc_rpi/picotool/src/picotoolBuild-stamp/picotoolBuild-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"picotoolBuild"
+		],
+		"name" : "picotoolBuild"
+	}
+}

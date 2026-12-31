@@ -1,193 +1,115 @@
-# =============================================================================
-# Makefile - Aplicación BASIC para Raspberry Pi (pantalla OLED SSD1306)
-# -----------------------------------------------------------------------------
-# Uso:
-#   make                -> compilación nativa (usa g++ del sistema)
-#   make crossover      -> compilación cruzada ARM detectando arquitectura actual
-#                          (x86_64 → ARM64 aarch64-linux-gnu)
-#                          (aarch64 → ARM32 arm-linux-gnueabihf)
-#   make crossover32    -> compilación cruzada ARM 32-bit (arm-linux-gnueabihf)
-#   make crossover64    -> compilación cruzada ARM 64-bit (aarch64-linux-gnu)
-#   make test           -> pruebas host-side (sin hardware, sin GPIO real)
-#   make run            -> ejecuta el binario con sudo (requiere acceso al HW)
-#                          (usa la app con --version: make run ARGS="--version")
-#   make clean          -> elimina objetos y binario
-#   make distclean      -> elimina objetos, binario y sysroot cruzado
-#   make ARCH=cross CROSS_TRIPLE=aarch64-linux-gnu  -> cruce explícito
+# Makefile for Raspberry Pi Pico USB-UART Bridge
+# Requires pico-sdk installed
 #
-# Nota sobre compilación cruzada:
-#   Para compilar en cruz se necesita la librería bcm2835 para la arquitectura
-#   de destino, que se obtiene ejecutando:
-#       scripts/fetch_sysroot.sh [aarch64-linux-gnu | arm-linux-gnueabihf]
-#   (trae libbcm2835.a y bcm2835.h desde la Raspberry Pi a sysroot/<triple>/)
-# =============================================================================
+# Build using cmake (recommended):
+#   make cmake
+#
+# Or compile directly with arm-none-eabi-g++:
+#   make direct
+#
+# To flash:
+#   make flash
 
-# --- Versión (leída del archivo VERSION) ------------------------------------
-VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.0")
+# Pico SDK path - can be overridden via environment variable
+PICO_SDK_PATH ?= /mnt/disk/src/rpico/pico-sdk
 
-# --- Directorios -------------------------------------------------------------
-BUILD_DIR := obj
-BIN_DIR   := bin
-SRC_DIR   := src
-INC_DIR   := include
-SYSROOT_DIR := sysroot
-TARGET    := App
-BINARY    := $(BIN_DIR)/$(TARGET)
+# Project name
+PROJECT = pico_bridge
 
-# --- Archivos fuente (todos los .cpp de src/ y subdirectorios) ---------------
-SRCS := $(filter-out $(SRC_DIR)/oled_test.cpp,$(shell find $(SRC_DIR) -name '*.cpp'))
-# Objetos equivalentes manteniendo la jerarquía dentro de obj/ (ej. obj/src/main.o)
-OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/$(SRC_DIR)/%.o,$(SRCS))
+# Source files
+SRCS = src/main.cpp
 
-# --- Arquitección: native o cross --------------------------------------------
-ARCH ?= native
+# Object files directory
+OBJ_DIR = obj
 
-# Triple del compilador cruzado (ARM64 para Raspberry Pi de 64 bits por defecto)
-CROSS_TRIPLE ?= aarch64-linux-gnu
+# Binary output directory
+BIN_DIR = bin
 
-# --- Selección de compilador y flags según arquitectura ----------------------
-ifeq ($(ARCH),cross)
-  CC  := $(CROSS_TRIPLE)-g++
-  # Sysroot de la Raspberry Pi (contiene libbcm2835.a y bcm2835.h)
-  SYSROOT   := $(SYSROOT_DIR)/$(CROSS_TRIPLE)
-  # Indicar al compilador dónde están include y libs de la arquitectura destino
-  SYSROOT_FLAGS := --sysroot=$(abspath $(SYSROOT))
-  SYSROOT_INC   := $(SYSROOT)/usr/include
-  SYSROOT_LIB   := $(SYSROOT)/usr/lib/$(CROSS_TRIPLE)
-  CPPFLAGS += -I$(SYSROOT_INC) $(SYSROOT_FLAGS)
-  LDFLAGS  += -L$(SYSROOT_LIB) $(SYSROOT_FLAGS)
-else
-  # Compilación nativa: el compilador del sistema.
-  # (En una Raspberry Pi nativa usa g++ y libbcm2835 instalada en el sistema.)
-  CC := g++
-endif
+# Compiler - use arm-none-eabi-g++ from the Raspberry Pi Pico toolchain
+CXX = arm-none-eabi-g++
 
-# --- Flags comunes ------------------------------------------------------------
-# -DVERSION para mostrar la versión en tiempo de compilación (macro).
-CPPFLAGS += -DVERSION="\"$(VERSION)\"" -I$(INC_DIR) -I$(INC_DIR)/core -I$(INC_DIR)/oled -I$(INC_DIR)/core -I. -I$(SRC_DIR)
+# Compiler flags - C++17 for Cortex-M0+
+CXXFLAGS = -std=c++17 -O2 -g -Wall -Wextra \
+    -mthumb -mcpu=cortex-m0plus \
+    -mfloat-abi=hard -mfpu=fpv4-sp-d16 \
+    -ffunction-sections -fdata-sections
 
-# Estándar C++17 y advertencias. sin -Werror para no romper el build.
-CXXFLAGS += -std=c++17 -Wall -Wextra -O2
+# Include paths
+CXXFLAGS += -Iinclude
+CXXFLAGS += -Isrc
+CXXFLAGS += -I$(PICO_SDK_PATH)/src/rp2_common/pico_base_headers/include
+CXXFLAGS += -I$(PICO_SDK_PATH)/src/rp2_common/pico_stdio/include
+CXXFLAGS += -I$(PICO_SDK_PATH)/src/rp2040/pico_platform/include
+CXXFLAGS += -I$(PICO_SDK_PATH)/src
+CXXFLAGS += -I$(PICO_SDK_PATH)/lib/tinyusb/src
 
-# Librerías necesarias: matemáticas (usada por los gráficos del OLED).
-# Nota: el acceso I2C se realiza por /dev/i2c-N (ioctl), sin depender de bcm2835.
-LIBS := -lm -pthread
+# Pico SDK configuration
+PICO_STDIO_USB = 1
 
-# --- Detección de arquitectura local para compilación cruzada automática ------
-# uname -m → aarch64 / armv7l / x86_64 / i686 / ...
-HOST_ARCH := $(shell uname -m)
+# Build targets
+all: $(BIN_DIR)/app.elf
 
-# Mapeo de arquitectura local → triple del compilador cruzado:
-#   x86_64 / i686  → compila para ARM64 (RPi moderna de 64 bits)
-#   aarch64        → compila para ARM32 (compatibilidad con RPi viejas)
-#   armv7l / armhf → compila para ARM64 (cross de 32→64 bits)
-#   Otros          → no soportado
-ifeq ($(filter x86_64 i686,$(HOST_ARCH)),)
-  # Estamos en ARM (32 o 64): cruzamos al otro tamaño.
-  ifeq ($(HOST_ARCH),aarch64)
-    CROSS_DETECT := arm-linux-gnueabihf
-  else
-    # armv7l / armhf → cruzar a 64 bits
-    CROSS_DETECT := aarch64-linux-gnu
-  endif
-else
-  # Estamos en x86: cruzamos a ARM64 (el más común para RPi moderna).
-  CROSS_DETECT := aarch64-linux-gnu
-endif
+# cmake-based build (recommended - handles SDK integration)
+cmake:
+	@mkdir -p $(BIN_DIR) .build
+	@echo "Configuring project with PICO_SDK_PATH=$(PICO_SDK_PATH)..."
+	cmake -S . -B .build \
+		-DPICO_SDK_PATH=$(PICO_SDK_PATH) \
+		-DPICO_STDIO_USB=1
+	@echo "Building project..."
+	cmake --build .bin
 
-# --- Objetivos por defecto ---------------------------------------------------
-.PHONY: all clean distclean fetch sysroot cross crossover crossover32 crossover64 run runnosudo info oled_test test
+# Direct compilation (may have GCC version compatibility issues with SDK assembly)
+direct: $(OBJ_DIR)/main.o
+	@echo "Linking application..."
+	$(CXX) $(CXXFLAGS) -T $(PICO_SDK_PATH)/src/rp2040/rom/target/boot2.ld \
+		-o $(BIN_DIR)/app.elf \
+		$(OBJ_DIR)/main.o \
+		-L$(PICO_SDK_PATH)/build \
+		$(PICO_SDK_PATH)/src/rp2040/crt0.S \
+		-lgcc -lc -lnosys \
+		-Wl,--gc-sections
+	@echo "Binary created: $(BIN_DIR)/app.elf"
 
-all: $(BINARY)
+$(OBJ_DIR)/main.o: src/main.cpp | $(OBJ_DIR)
+	@echo "Compiling main.cpp..."
+	$(CXX) $(CXXFLAGS) -c src/main.cpp -o $(OBJ_DIR)/main.o
 
-# Crea los directorios de objetos antes de compilar (con mkdir -p dentro de la
-# receta para ser robusto incluso con builds en paralelo).
-# Regla de compilación: genera cada objeto desde su fuente manteniendo la ruta.
-$(BUILD_DIR)/$(SRC_DIR)/%.o: $(SRC_DIR)/%.cpp
-	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(OBJ_DIR):
+	@mkdir -p $(OBJ_DIR)
 
-# Regla de enlazado: genera el binario final.
-$(BINARY): $(OBJS)
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(OBJS) $(LDFLAGS) $(LIBS) -o $(BINARY)
-	@echo "Build completado: $(BINARY)"
-	@echo "Versión: $(VERSION) | Arquitectura: $(ARCH)"
+# Generate the final binary using cmake build
+$(BIN_DIR)/app.elf: cmake
+	@echo "Build complete. Binary at $(BIN_DIR)/app.elf"
 
-# --- Objetivos auxiliares -----------------------------------------------------
+# Flash to Pico using picotool
+flash: $(BIN_DIR)/app.elf
+	@if [ -f $(BIN_DIR)/app.elf ]; then \
+		picotool -x $(BIN_DIR)/app.elf; \
+		echo "Firmware flashed to Pico"; \
+	fi
 
-# Prueba aislada del OLED (sin motores, limites ni menu).
-OLED_TEST_BIN := $(BIN_DIR)/oled_test
-oled_test: $(SRC_DIR)/oled_test.cpp $(SRC_DIR)/oled_driver.cpp
-	@mkdir -p $(BIN_DIR)
-	$(CC) -I$(INC_DIR) -I$(INC_DIR)/oled -std=c++17 -Wall -Wextra -O2 $^ -lm -o $(OLED_TEST_BIN)
-	@echo "Compilado: $(OLED_TEST_BIN)"
-
-# Pruebas host-side del parser, configuracion y WCS (no usan GPIO real).
-TEST_BIN := $(BIN_DIR)/test_runner
-test:
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(CPPFLAGS) $(CXXFLAGS) tests/test_main.cpp src/gcode.cpp src/config.cpp src/stepper.cpp src/gpio_hal.cpp src/cnc_limits.cpp $(LDFLAGS) $(LIBS) -o $(TEST_BIN)
-	@echo "Ejecutando pruebas: $(TEST_BIN)"
-	./$(TEST_BIN)
-
-# Limpia objetos y binario.
+# Clean build artifacts
 clean:
-	rm -rf $(BUILD_DIR) $(BINARY) $(TEST_BIN)
-	@echo "Limpieza completada."
+	rm -rf $(BUILD_DIR) $(OBJ_DIR) $(BIN_DIR) .build
+	@echo "Cleaned build artifacts"
 
-# Limpia objetos, binario y sysroot cruzado descargado.
-distclean: clean
-	rm -rf $(SYSROOT_DIR)
-	@echo "Limpieza total completada."
+# Show help
+help:
+	@echo "Targets:"
+	@echo "  all       - Build the project (default)"
+	@echo "  cmake     - Build using cmake (recommended)"
+	@echo "  direct    - Compile directly with g++"
+	@echo "  flash     - Flash the binary to Pico"
+	@echo "  clean     - Remove build artifacts"
+	@echo "  help      - Show this help message"
+	@echo ""
+	@echo "Environment variables:"
+	@echo "  PICO_SDK_PATH  - Path to pico-sdk (default: /mnt/disk/src/rpico/pico-sdk)"
+	@echo "  CXX            - C++ compiler (default: arm-none-eabi-g++)"
+	@echo ""
+	@echo "Note: The 'cmake' target is recommended as it properly integrates"
+	@echo "with the pico-sdk. The 'direct' target may have compatibility issues"
+	@echo "with newer GCC versions and the SDK's assembly files."
 
-# Trae la librería bcm2835 desde la Raspberry Pi para compilación cruzada local.
-fetch:
-	./scripts/fetch_sysroot.sh
-
-# Alias de fetch para el objetivo mnemónico "sysroot".
-sysroot: fetch
-
-# Compilación cruzada detectando arquitectura automáticamente.
-# En x86_64 → compila para ARM64 (aarch64-linux-gnu).
-# En aarch64 → compila para ARM32 (arm-linux-gnueabihf).
-crossover:
-	$(MAKE) ARCH=cross CROSS_TRIPLE=$(CROSS_DETECT) all
-
-# Compilación cruzada para ARM 32-bit (armv7/armhf).
-crossover32:
-	$(MAKE) ARCH=cross CROSS_TRIPLE=arm-linux-gnueabihf all
-
-# Compilación cruzada para ARM 64-bit (aarch64).
-crossover64:
-	$(MAKE) ARCH=cross CROSS_TRIPLE=aarch64-linux-gnu all
-
-# Copia del binario a la Raspberry Pi mediante scp (requiere sshpass y $SSHPASS).
-deploy:
-	./scripts/deploy.sh
-
-# Compila de forma remota en la Raspberry Pi (git pull + make clean + make).
-remote:
-	./scripts/build_remote.sh
-
-# Ejecuta el binario local. La app necesita permisos de root para acceder al
-# hardware (bcm2835 abre /dev/mem), por lo que se ejecuta con sudo.
-# Soporta argumentos: make run ARGS="--version".
-# Para ejecutar SIN sudo (solo --version, que no toca el HW): make runnosudo.
-SUDO ?= sudo
-run: $(BINARY)
-	$(SUDO) $(BINARY) $(ARGS)
-
-# Ejecuta sin sudo (útil solo para --version, que no accede al hardware).
-runnosudo: $(BINARY)
-	$(BINARY) $(ARGS)
-
-# Muestra información de configuración.
-info:
-	@echo "VERSION=$(VERSION)"
-	@echo "ARCH=$(ARCH)"
-	@echo "CC=$(CC)"
-	@echo "Objetos: $(OBJS)"
-
-# --- Inclusión de dependencias generadas (para rebuild incremental) ----------
--include $(OBJS:.o=.d)
+.PHONY: all cmake direct flash clean help
